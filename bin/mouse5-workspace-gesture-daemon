@@ -1,0 +1,597 @@
+#!/usr/bin/env python3
+import argparse
+import fcntl
+import glob
+import os
+import select
+import signal
+import struct
+import sys
+import time
+
+import gi
+gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
+from gi.repository import Gio, GLib
+
+
+EV_SYN = 0
+EV_KEY = 1
+EV_REL = 2
+SYN_REPORT = 0
+REL_X = 0
+REL_Y = 1
+KEY_STATE_BYTES = 96
+
+IOC_NRBITS = 8
+IOC_TYPEBITS = 8
+IOC_SIZEBITS = 14
+IOC_DIRBITS = 2
+IOC_NRSHIFT = 0
+IOC_TYPESHIFT = IOC_NRSHIFT + IOC_NRBITS
+IOC_SIZESHIFT = IOC_TYPESHIFT + IOC_TYPEBITS
+IOC_DIRSHIFT = IOC_SIZESHIFT + IOC_SIZEBITS
+IOC_READ = 2
+
+BTN_NAMES = {
+    272: "BTN_LEFT",
+    273: "BTN_RIGHT",
+    274: "BTN_MIDDLE",
+    275: "BTN_SIDE",
+    276: "BTN_EXTRA",
+    277: "BTN_FORWARD",
+    278: "BTN_BACK",
+    279: "BTN_TASK",
+}
+
+DBUS_NAME = "local.codex.Mouse5WorkspaceGesture"
+DBUS_PATH = "/local/codex/Mouse5WorkspaceGesture"
+DBUS_IFACE = "local.codex.Mouse5WorkspaceGesture"
+
+
+def now_ms():
+    return time.monotonic() * 1000.0
+
+
+def trim_samples(samples, now, window_ms):
+    cutoff = now - window_ms
+    return [sample for sample in samples if sample[0] >= cutoff]
+
+
+def velocity_from_samples(samples):
+    if len(samples) < 2:
+        return 0.0
+
+    first_t, first_v = samples[0]
+    last_t, last_v = samples[-1]
+    dt = last_t - first_t
+    if dt <= 0:
+        return 0.0
+
+    return (last_v - first_v) / dt
+
+
+def ioc(direction, kind, number, size):
+    return (
+        (direction << IOC_DIRSHIFT) |
+        (kind << IOC_TYPESHIFT) |
+        (number << IOC_NRSHIFT) |
+        (size << IOC_SIZESHIFT)
+    )
+
+
+def eviocgkey(length):
+    return ioc(IOC_READ, ord("E"), 0x18, length)
+
+
+def bit_is_set(buffer, bit):
+    index = bit // 8
+    if index >= len(buffer):
+        return False
+
+    return bool(buffer[index] & (1 << (bit % 8)))
+
+
+class ShellBridge:
+    def __init__(self, timeout_ms=500):
+        self.proxy = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SESSION,
+            Gio.DBusProxyFlags.NONE,
+            None,
+            DBUS_NAME,
+            DBUS_PATH,
+            DBUS_IFACE,
+            None,
+        )
+        self.shell_properties = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SESSION,
+            Gio.DBusProxyFlags.NONE,
+            None,
+            "org.gnome.Shell",
+            "/org/gnome/Shell",
+            "org.freedesktop.DBus.Properties",
+            None,
+        )
+        self.introspect_properties = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SESSION,
+            Gio.DBusProxyFlags.NONE,
+            None,
+            "org.gnome.Shell.Introspect",
+            "/org/gnome/Shell/Introspect",
+            "org.freedesktop.DBus.Properties",
+            None,
+        )
+        self.timeout_ms = timeout_ms
+
+    def _call(self, method, variant=None):
+        return self.proxy.call_sync(
+            method,
+            variant,
+            Gio.DBusCallFlags.NONE,
+            self.timeout_ms,
+            None,
+        )
+
+    def ping(self):
+        result = self._call("Ping")
+        return result.unpack()[0]
+
+    def open_overview(self):
+        self._call("OpenOverview")
+
+    def toggle_overview(self):
+        active = self._get_overview_active()
+        self.shell_properties.call_sync(
+            "Set",
+            GLib.Variant(
+                "(ssv)",
+                ("org.gnome.Shell", "OverviewActive", GLib.Variant("b", not active)),
+            ),
+            Gio.DBusCallFlags.NONE,
+            self.timeout_ms,
+            None,
+        )
+
+    def _get_overview_active(self):
+        result = self.shell_properties.call_sync(
+            "Get",
+            GLib.Variant("(ss)", ("org.gnome.Shell", "OverviewActive")),
+            Gio.DBusCallFlags.NONE,
+            self.timeout_ms,
+            None,
+        )
+        value = result.unpack()[0]
+        return bool(value.unpack() if hasattr(value, "unpack") else value)
+
+    def get_pointer(self):
+        result = self._call("GetPointer")
+        x, y = result.unpack()
+        return float(x), float(y)
+
+    def get_screen_size(self):
+        result = self.introspect_properties.call_sync(
+            "Get",
+            GLib.Variant("(ss)", ("org.gnome.Shell.Introspect", "ScreenSize")),
+            Gio.DBusCallFlags.NONE,
+            self.timeout_ms,
+            None,
+        )
+        size = result.unpack()[0]
+        if hasattr(size, "unpack"):
+            size = size.unpack()
+        width, height = size
+        return int(width), int(height)
+
+    def begin_swipe(self):
+        result = self._call("BeginSwipe")
+        return bool(result.unpack()[0])
+
+    def update_swipe(self, pointer_dx):
+        self._call("UpdateSwipe", GLib.Variant("(d)", (float(pointer_dx),)))
+
+    def end_swipe(self, swipe_velocity):
+        self._call("EndSwipe", GLib.Variant("(d)", (float(swipe_velocity),)))
+
+    def cancel_swipe(self):
+        self._call("CancelSwipe")
+
+
+class EvdevDevice:
+    def __init__(self, path):
+        self.source_path = path
+        self.path = os.path.realpath(path)
+        self.fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+        self.name = self._read_name()
+
+    def _read_name(self):
+        base = os.path.basename(self.path)
+        name_path = f"/sys/class/input/{base}/device/name"
+        try:
+            with open(name_path, "r", encoding="utf-8", errors="replace") as f:
+                return f.read().strip()
+        except OSError:
+            return self.path
+
+    def close(self):
+        os.close(self.fd)
+
+    def key_down(self, code):
+        length = max(KEY_STATE_BYTES, code // 8 + 1)
+        state = bytearray(length)
+        fcntl.ioctl(self.fd, eviocgkey(length), state, True)
+        return bit_is_set(state, code)
+
+
+class Mouse5Daemon:
+    def __init__(self, args):
+        self.args = args
+        self.bridge = ShellBridge()
+        self.devices = []
+        self.device_errors = {}
+        self.running = True
+        self.pressed = False
+        self.dragging = False
+        self.ignored_until_release = False
+        self.active_device = None
+        self.press_time = 0.0
+        self.last_input_time = 0.0
+        self.button_state_error_logged = False
+        self.total_dx = 0.0
+        self.total_dy = 0.0
+        self.pending_dx = 0.0
+        self.pending_dy = 0.0
+        self.swipe_offset = 0.0
+        self.samples = []
+
+    def _device_paths(self):
+        if self.args.device:
+            return self.args.device
+
+        paths = sorted(glob.glob("/dev/input/by-id/*event-mouse"))
+        if not paths:
+            paths = sorted(glob.glob("/dev/input/event*"))
+
+        return paths
+
+    def log(self, message):
+        if self.args.verbose:
+            print(message, flush=True)
+
+    def run(self):
+        version = self.bridge.ping()
+        self.log(f"connected to extension api version {version}")
+        self.log(f"raw evdev motion scale: {self.args.motion_scale:g}")
+
+        signal.signal(signal.SIGINT, self._stop)
+        signal.signal(signal.SIGTERM, self._stop)
+
+        event_size = struct.calcsize("llHHi")
+
+        while self.running:
+            self._ensure_devices()
+            if not self.devices:
+                time.sleep(1.0)
+                continue
+
+            fd_to_device = {device.fd: device for device in self.devices}
+            self._check_active_button_state()
+            timeout = 0.1 if self.pressed else 0.5
+            readable, _, _ = select.select(list(fd_to_device), [], [], timeout)
+            if not readable:
+                self._check_active_button_state()
+                self._check_stale_press()
+
+            for fd in readable:
+                device = fd_to_device[fd]
+                while True:
+                    try:
+                        data = os.read(fd, event_size)
+                    except BlockingIOError:
+                        break
+                    except OSError as error:
+                        self.log(f"stopped listening {device.path}: {error}")
+                        self._drop_device(device)
+                        break
+
+                    if len(data) < event_size:
+                        break
+
+                    _, _, event_type, code, value = struct.unpack("llHHi", data)
+                    self._handle_event(device, event_type, code, value)
+
+        self._cleanup()
+
+    def _stop(self, *_args):
+        self.running = False
+
+    def _ensure_devices(self):
+        known = {device.source_path for device in self.devices}
+
+        for path in self._device_paths():
+            if path in known:
+                continue
+
+            try:
+                device = EvdevDevice(path)
+            except FileNotFoundError:
+                self._log_device_error(path, f"waiting for device {path}")
+            except PermissionError as error:
+                self._log_device_error(path, f"permission denied for {path}: {error}")
+            except OSError as error:
+                self._log_device_error(path, f"cannot open {path}: {error}")
+            else:
+                self.devices.append(device)
+                self.device_errors.pop(path, None)
+                self.log(f"listening {device.path}: {device.name}")
+
+    def _log_device_error(self, path, message):
+        if self.device_errors.get(path) == message:
+            return
+
+        self.device_errors[path] = message
+        self.log(message)
+
+    def _drop_device(self, device):
+        if device is self.active_device:
+            self._cancel_stuck_press("active input device disappeared")
+
+        try:
+            device.close()
+        except OSError:
+            pass
+
+        self.devices = [item for item in self.devices if item is not device]
+
+    def _cleanup(self):
+        if self.dragging:
+            try:
+                self.bridge.cancel_swipe()
+            except GLib.Error:
+                pass
+
+        for device in self.devices:
+            device.close()
+
+    def _handle_event(self, device, event_type, code, value):
+        if self.args.log_buttons and event_type == EV_KEY and code >= 272:
+            name = BTN_NAMES.get(code, "BTN_UNKNOWN")
+            print(f"{device.path} {device.name}: code={code} {name} value={value}", flush=True)
+
+        if event_type == EV_KEY and code == self.args.evdev_code:
+            if value == 1:
+                self._press(device)
+            elif value == 0:
+                self._release(device)
+            return
+
+        if not self.pressed:
+            return
+
+        if device is not self.active_device:
+            return
+
+        self.last_input_time = now_ms()
+        if self._check_active_button_state():
+            return
+
+        if event_type == EV_REL:
+            if code == REL_X:
+                self.pending_dx += value
+            elif code == REL_Y:
+                self.pending_dy += value
+            return
+
+        if event_type == EV_SYN and code == SYN_REPORT:
+            self._flush_motion()
+
+    def _press(self, device):
+        if self.pressed:
+            if device is self.active_device:
+                self._cancel_stuck_press("new press arrived before the previous release")
+            else:
+                if self._check_active_button_state():
+                    self._press(device)
+                else:
+                    self.log(
+                        "ignored press from inactive device "
+                        f"{self._describe_device(device)} while "
+                        f"{self._describe_device(self.active_device)} is active")
+                return
+
+        self.log(f"press code={self.args.evdev_code} device={self._describe_device(device)}")
+        self.pressed = True
+        self.dragging = False
+        self.ignored_until_release = False
+        self.active_device = device
+        self.press_time = now_ms()
+        self.last_input_time = self.press_time
+        self.total_dx = 0.0
+        self.total_dy = 0.0
+        self.pending_dx = 0.0
+        self.pending_dy = 0.0
+        self.swipe_offset = 0.0
+        self.samples = [(self.press_time, 0.0)]
+
+    def _release(self, device=None, synthetic=False):
+        if device is not None and self.active_device is not None and device is not self.active_device:
+            self.log(
+                "ignored release from inactive device "
+                f"{self._describe_device(device)} while "
+                f"{self._describe_device(self.active_device)} is active")
+            return
+
+        release_kind = "synthetic release" if synthetic else "release"
+        self.log(
+            f"{release_kind} dragging={self.dragging} "
+            f"ignored={self.ignored_until_release} "
+            f"device={self._describe_device(self.active_device)}")
+
+        try:
+            if self.dragging:
+                current = now_ms()
+                samples = trim_samples(self.samples, current, self.args.velocity_window)
+                velocity = velocity_from_samples(samples)
+                self.bridge.end_swipe(velocity)
+            elif self.pressed and not self.ignored_until_release and self.args.click_opens_overview:
+                self.bridge.open_overview()
+        except GLib.Error as error:
+            self.log(f"failed to finish gesture cleanly, cancelling: {error}")
+            try:
+                self.bridge.cancel_swipe()
+            except GLib.Error as cancel_error:
+                self.log(f"failed to cancel gesture after release error: {cancel_error}")
+        finally:
+            self._reset_press_state()
+
+    def _reset_press_state(self):
+        self.pressed = False
+        self.dragging = False
+        self.ignored_until_release = False
+        self.active_device = None
+        self.press_time = 0.0
+        self.last_input_time = 0.0
+        self.total_dx = 0.0
+        self.total_dy = 0.0
+        self.pending_dx = 0.0
+        self.pending_dy = 0.0
+        self.swipe_offset = 0.0
+        self.samples = []
+
+    def _describe_device(self, device):
+        if device is None:
+            return "none"
+
+        return f"{device.path} ({device.name})"
+
+    def _active_button_down(self):
+        if not self.active_device:
+            return None
+
+        try:
+            self.button_state_error_logged = False
+            return self.active_device.key_down(self.args.evdev_code)
+        except OSError as error:
+            if not self.button_state_error_logged:
+                self.log(
+                    "cannot poll active button state for "
+                    f"{self._describe_device(self.active_device)}: {error}")
+                self.button_state_error_logged = True
+            return None
+
+    def _check_active_button_state(self):
+        if not self.pressed:
+            return False
+
+        button_down = self._active_button_down()
+        if button_down is not False:
+            return False
+
+        self._release(self.active_device, synthetic=True)
+        return True
+
+    def _check_stale_press(self):
+        if not self.pressed or self.args.stuck_timeout <= 0:
+            return
+
+        if self._active_button_down() is not None:
+            return
+
+        current = now_ms()
+        if current - self.last_input_time < self.args.stuck_timeout * 1000:
+            return
+
+        self._cancel_stuck_press(
+            f"no input for {self.args.stuck_timeout:g}s and button state is unknown")
+
+    def _cancel_stuck_press(self, reason):
+        self.log(f"cancelling stuck gesture: {reason}")
+
+        if self.dragging:
+            try:
+                self.bridge.cancel_swipe()
+            except GLib.Error as error:
+                self.log(f"failed to cancel stuck gesture: {error}")
+
+        self._reset_press_state()
+
+    def _flush_motion(self):
+        raw_dx = self.pending_dx
+        raw_dy = self.pending_dy
+        self.pending_dx = 0.0
+        self.pending_dy = 0.0
+
+        if raw_dx == 0 and raw_dy == 0:
+            return
+
+        if self.ignored_until_release:
+            return
+
+        dx = raw_dx * self.args.motion_scale
+        dy = raw_dy * self.args.motion_scale
+
+        self.total_dx += dx
+        self.total_dy += dy
+
+        if not self.dragging:
+            distance = (self.total_dx * self.total_dx + self.total_dy * self.total_dy) ** 0.5
+            if distance < self.args.threshold:
+                return
+
+            if abs(self.total_dx) <= abs(self.total_dy):
+                self.ignored_until_release = True
+                return
+
+            if not self.bridge.begin_swipe():
+                self.ignored_until_release = True
+                return
+
+            self.dragging = True
+            dx_to_send = 0.0
+            self.samples = [(now_ms(), 0.0)]
+        else:
+            dx_to_send = dx
+
+        if dx_to_send == 0:
+            return
+
+        self.bridge.update_swipe(dx_to_send)
+        self.swipe_offset += dx_to_send
+        current = now_ms()
+        self.samples = trim_samples(self.samples, current, self.args.velocity_window)
+        self.samples.append((current, self.swipe_offset))
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Read Mouse5 from evdev and forward workspace gestures to GNOME Shell.")
+    parser.add_argument("--device", action="append", help="evdev device path. Defaults to /dev/input/by-id/*event-mouse")
+    parser.add_argument("--evdev-code", type=int, default=276, help="evdev button code to capture. X button 9 is usually BTN_EXTRA=276")
+    parser.add_argument("--threshold", type=float, default=16.0, help="drag threshold in raw pointer units")
+    parser.add_argument("--motion-scale", type=float, default=0.15, help="scale raw evdev REL_X/REL_Y counts before forwarding to GNOME Shell")
+    parser.add_argument("--velocity-window", type=float, default=150.0, help="velocity sample window in ms")
+    parser.add_argument("--stuck-timeout", type=float, default=2.5, help="fallback seconds before cancelling a stuck press when kernel button state cannot be polled")
+    parser.add_argument("--click-opens-overview", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--log-buttons", action="store_true", help="print all mouse button events from opened devices")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    try:
+        daemon = Mouse5Daemon(args)
+        daemon.run()
+    except PermissionError as error:
+        print(f"permission denied: {error}", file=sys.stderr)
+        print("Grant read access to the mouse event device, for example:", file=sys.stderr)
+        print("  pkexec setfacl -m u:$USER:rw /dev/input/event8", file=sys.stderr)
+        return 77
+    except GLib.Error as error:
+        print(f"GNOME Shell extension D-Bus error: {error}", file=sys.stderr)
+        return 78
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

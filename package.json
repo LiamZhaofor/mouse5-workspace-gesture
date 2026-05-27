@@ -1,0 +1,16 @@
+{
+  "name": "mouse5-workspace-gesture",
+  "version": "0.1.0",
+  "description": "GNOME Shell 50 Mouse5 overview and workspace drag gesture.",
+  "private": true,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LiamZhaofor/mouse5-workspace-gesture.git"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "pack": "make pack",
+    "release": "make release"
+  }
+}

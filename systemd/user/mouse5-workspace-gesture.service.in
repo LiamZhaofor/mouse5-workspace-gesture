@@ -1,0 +1,14 @@
+[Unit]
+Description=Mouse5 Workspace Gesture daemon
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=@WORKDIR@
+ExecStart=@WORKDIR@/bin/mouse5-workspace-gesture-daemon @DEVICE_ARGS@ --evdev-code @EVDEV_CODE@ --motion-scale @MOTION_SCALE@ --verbose
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,12 @@
+{
+  "uuid": "mouse5-workspace-gesture@codex.local",
+  "name": "Mouse5 Workspace Gesture",
+  "description": "Click Mouse5 for Overview; hold Mouse5 and drag horizontally to switch GNOME workspaces with follow-the-pointer animation.",
+  "shell-version": [
+    "50"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.mouse5-workspace-gesture",
+  "version": 1,
+  "version-name": "0.1.0",
+  "url": "https://github.com/LiamZhaofor/mouse5-workspace-gesture"
+}

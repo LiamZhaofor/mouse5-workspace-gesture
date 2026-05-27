@@ -1,0 +1,6 @@
+dist/
+node_modules/
+__pycache__/
+*.pyc
+*.shell-extension.zip
+**/schemas/gschemas.compiled

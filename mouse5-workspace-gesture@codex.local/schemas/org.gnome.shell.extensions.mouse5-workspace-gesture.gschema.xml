@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.mouse5-workspace-gesture" path="/org/gnome/shell/extensions/mouse5-workspace-gesture/">
+    <key name="button-number" type="i">
+      <range min="1" max="32"/>
+      <default>9</default>
+      <summary>Mouse button number</summary>
+      <description>The mouse button to capture. Mouse5 is usually 9, but some devices report it as 8.</description>
+    </key>
+    <key name="drag-threshold" type="i">
+      <range min="1" max="128"/>
+      <default>16</default>
+      <summary>Drag threshold in pixels</summary>
+      <description>Pointer movement required before a Mouse5 press becomes a workspace drag instead of a click.</description>
+    </key>
+    <key name="sensitivity" type="d">
+      <range min="0.1" max="5.0"/>
+      <default>1.0</default>
+      <summary>Workspace drag sensitivity</summary>
+      <description>Multiplier applied to horizontal mouse movement while dragging workspaces.</description>
+    </key>
+    <key name="invert-direction" type="b">
+      <default>false</default>
+      <summary>Invert drag direction</summary>
+      <description>Invert the mapping between mouse movement and workspace movement.</description>
+    </key>
+    <key name="click-opens-overview" type="b">
+      <default>true</default>
+      <summary>Open Overview on click</summary>
+      <description>Open GNOME Overview when Mouse5 is clicked without a horizontal drag.</description>
+    </key>
+    <key name="debug-logging" type="b">
+      <default>false</default>
+      <summary>Log captured mouse button events</summary>
+      <description>Write captured mouse button events to the GNOME Shell journal for troubleshooting.</description>
+    </key>
+  </schema>
+</schemalist>
