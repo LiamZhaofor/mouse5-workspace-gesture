@@ -78,7 +78,7 @@ make grant-device-access
 make run-daemon
 ```
 
-`make grant-device-access` uses `pkexec` to grant the current user temporary read access to detected mouse event devices. It is enough for testing, but it will reset after replugging or rebooting. `make run-daemon` reads Mouse5 from evdev and forwards Overview/workspace-swipe commands to the GNOME Shell extension over the local session bus.
+`make grant-device-access` uses `pkexec` to grant the current user temporary read access to detected mouse event devices. It is enough for testing, but it will reset after replugging or rebooting. The detector first tries `/dev/input/by-id/*event-mouse`, then `/dev/input/by-path/*event-mouse`, then mouse-like `/dev/input/event*` devices with relative X/Y axes; this covers systems that do not create `by-id` links for a mouse. `make run-daemon` reads Mouse5 from evdev and forwards Overview/workspace-swipe commands to the GNOME Shell extension over the local session bus.
 
 For normal use, install the user service:
 
@@ -94,7 +94,7 @@ make run-daemon MOTION_SCALE=0.45
 make install-daemon-service MOTION_SCALE=0.45
 ```
 
-By default the daemon scans all `/dev/input/by-id/*event-mouse` devices, so switching mice does not require editing the service. To pin it to one device, pass `MOUSE_DEVICE=/dev/input/by-id/...` to `make run-daemon`, `make grant-device-access`, and `make install-daemon-service`.
+By default the daemon scans detected mouse event devices, so switching mice usually does not require editing the service. To pin it to one device, pass `MOUSE_DEVICE=/dev/input/by-id/...` or `MOUSE_DEVICE=/dev/input/eventX` to `make run-daemon`, `make grant-device-access`, and `make install-daemon-service`.
 
 On the original Rapoo mouse, `xev` confirmed the upper side button reports X button `9`, which usually maps to evdev `BTN_EXTRA` code `276`. Other mice may report a different evdev code; run the daemon with `--log-buttons` if Mouse5 still does not trigger after device access is fixed.
 

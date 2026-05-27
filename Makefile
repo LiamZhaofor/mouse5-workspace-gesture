@@ -20,9 +20,9 @@ SERVICE_TEMPLATE := systemd/user/$(SERVICE_NAME).in
 SERVICE_DEST := $(HOME)/.config/systemd/user/$(SERVICE_NAME)
 DEVICE_ARGS := $(if $(strip $(MOUSE_DEVICE)),--device $(MOUSE_DEVICE),)
 
-.PHONY: test check-schema check-gjs pack release install-local grant-device-access run-daemon install-daemon-service uninstall-daemon-service daemon-status clean
+.PHONY: test check-schema check-gjs check-daemon pack release install-local grant-device-access run-daemon install-daemon-service uninstall-daemon-service daemon-status clean
 
-test: check-schema check-gjs
+test: check-schema check-gjs check-daemon
 	npm test
 
 check-schema:
@@ -30,6 +30,9 @@ check-schema:
 
 check-gjs:
 	GI_TYPELIB_PATH=$(TYPELIB_PATH) LD_LIBRARY_PATH=$(LIB_PATH) gjs -m $(EXTENSION_DIR)/lib/gestureMath.js
+
+check-daemon:
+	python3 -m py_compile bin/mouse5-workspace-gesture-daemon
 
 pack: check-schema
 	mkdir -p $(DIST)
@@ -53,7 +56,9 @@ install-local: check-schema
 	gnome-extensions enable $(UUID) || true
 
 grant-device-access:
-	pkexec sh -c 'for path in "$$@"; do [ -e "$$path" ] || continue; setfacl -m u:'"$(USER)"':rw "$$(readlink -f "$$path")"; done' sh $(if $(strip $(MOUSE_DEVICE)),"$(MOUSE_DEVICE)",/dev/input/by-id/*event-mouse)
+	devices="$$(./bin/mouse5-workspace-gesture-daemon $(DEVICE_ARGS) --list-devices)"; \
+	if [ -z "$$devices" ]; then echo "No mouse-like evdev devices found."; exit 1; fi; \
+	pkexec sh -c 'for path in "$$@"; do [ -e "$$path" ] || continue; setfacl -m u:'"$(USER)"':rw "$$(readlink -f "$$path")"; done' sh $$devices
 
 run-daemon:
 	./bin/mouse5-workspace-gesture-daemon $(DEVICE_ARGS) --evdev-code $(EVDEV_CODE) --motion-scale $(MOTION_SCALE) --verbose

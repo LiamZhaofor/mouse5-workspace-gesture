@@ -654,27 +654,49 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
         }
     }
 
+    _settingValue(key, fallback, getter) {
+        if (!this._settings)
+            return fallback;
+
+        try {
+            const schema = this._settings.settings_schema;
+            if (schema?.has_key && !schema.has_key(key))
+                return fallback;
+
+            return getter(this._settings, key);
+        } catch (error) {
+            this._warnOnce(`Settings key "${key}" is unavailable; using the built-in default.`);
+            return fallback;
+        }
+    }
+
     _buttonNumber() {
-        return this._settings?.get_int('button-number') ?? DEFAULT_BUTTON_NUMBER;
+        return this._settingValue('button-number', DEFAULT_BUTTON_NUMBER,
+            (settings, key) => settings.get_int(key));
     }
 
     _dragThreshold() {
-        return this._settings?.get_int('drag-threshold') ?? DEFAULT_DRAG_THRESHOLD;
+        return this._settingValue('drag-threshold', DEFAULT_DRAG_THRESHOLD,
+            (settings, key) => settings.get_int(key));
     }
 
     _sensitivity() {
-        return this._settings?.get_double('sensitivity') ?? DEFAULT_SENSITIVITY;
+        return this._settingValue('sensitivity', DEFAULT_SENSITIVITY,
+            (settings, key) => settings.get_double(key));
     }
 
     _invertDirection() {
-        return this._settings?.get_boolean('invert-direction') ?? false;
+        return this._settingValue('invert-direction', false,
+            (settings, key) => settings.get_boolean(key));
     }
 
     _clickOpensOverview() {
-        return this._settings?.get_boolean('click-opens-overview') ?? true;
+        return this._settingValue('click-opens-overview', true,
+            (settings, key) => settings.get_boolean(key));
     }
 
     _debugLogging() {
-        return this._settings?.get_boolean('debug-logging') ?? false;
+        return this._settingValue('debug-logging', false,
+            (settings, key) => settings.get_boolean(key));
     }
 }

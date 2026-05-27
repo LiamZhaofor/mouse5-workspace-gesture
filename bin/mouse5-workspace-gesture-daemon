@@ -44,6 +44,12 @@ BTN_NAMES = {
     279: "BTN_TASK",
 }
 
+DEVICE_SYMLINK_PATTERNS = (
+    "/dev/input/by-id/*event-mouse",
+    "/dev/input/by-path/*event-mouse",
+)
+EVENT_DEVICE_PATTERN = "/dev/input/event*"
+
 DBUS_NAME = "local.codex.Mouse5WorkspaceGesture"
 DBUS_PATH = "/local/codex/Mouse5WorkspaceGesture"
 DBUS_IFACE = "local.codex.Mouse5WorkspaceGesture"
@@ -90,6 +96,71 @@ def bit_is_set(buffer, bit):
         return False
 
     return bool(buffer[index] & (1 << (bit % 8)))
+
+
+def unique_paths(paths):
+    seen = set()
+    result = []
+
+    for path in paths:
+        key = os.path.realpath(path)
+        if key in seen:
+            continue
+
+        seen.add(key)
+        result.append(path)
+
+    return result
+
+
+def input_event_name(path):
+    return os.path.basename(os.path.realpath(path))
+
+
+def event_capability_mask(event_name, capability):
+    capability_path = f"/sys/class/input/{event_name}/device/capabilities/{capability}"
+    try:
+        with open(capability_path, "r", encoding="utf-8") as f:
+            tokens = f.read().split()
+    except OSError:
+        return None
+
+    mask = 0
+    for token in tokens:
+        try:
+            mask = (mask << 64) | int(token, 16)
+        except ValueError:
+            return None
+
+    return mask
+
+
+def event_has_relative_xy(path):
+    mask = event_capability_mask(input_event_name(path), "rel")
+    if mask is None:
+        return False
+
+    return bool(mask & (1 << REL_X)) and bool(mask & (1 << REL_Y))
+
+
+def discover_device_paths(configured_devices=None):
+    if configured_devices:
+        return unique_paths(configured_devices)
+
+    symlink_paths = []
+    for pattern in DEVICE_SYMLINK_PATTERNS:
+        symlink_paths.extend(sorted(glob.glob(pattern)))
+
+    if symlink_paths:
+        return unique_paths(symlink_paths)
+
+    event_paths = sorted(glob.glob(EVENT_DEVICE_PATTERN))
+    mouse_like_paths = [path for path in event_paths if event_has_relative_xy(path)]
+
+    if mouse_like_paths:
+        return mouse_like_paths
+
+    return event_paths
 
 
 class ShellBridge:
@@ -244,14 +315,7 @@ class Mouse5Daemon:
         self.samples = []
 
     def _device_paths(self):
-        if self.args.device:
-            return self.args.device
-
-        paths = sorted(glob.glob("/dev/input/by-id/*event-mouse"))
-        if not paths:
-            paths = sorted(glob.glob("/dev/input/event*"))
-
-        return paths
+        return discover_device_paths(self.args.device)
 
     def log(self, message):
         if self.args.verbose:
@@ -564,7 +628,7 @@ class Mouse5Daemon:
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Read Mouse5 from evdev and forward workspace gestures to GNOME Shell.")
-    parser.add_argument("--device", action="append", help="evdev device path. Defaults to /dev/input/by-id/*event-mouse")
+    parser.add_argument("--device", action="append", help="evdev device path. Defaults to detected mouse-like event devices")
     parser.add_argument("--evdev-code", type=int, default=276, help="evdev button code to capture. X button 9 is usually BTN_EXTRA=276")
     parser.add_argument("--threshold", type=float, default=16.0, help="drag threshold in raw pointer units")
     parser.add_argument("--motion-scale", type=float, default=0.15, help="scale raw evdev REL_X/REL_Y counts before forwarding to GNOME Shell")
@@ -572,12 +636,18 @@ def parse_args():
     parser.add_argument("--stuck-timeout", type=float, default=2.5, help="fallback seconds before cancelling a stuck press when kernel button state cannot be polled")
     parser.add_argument("--click-opens-overview", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--log-buttons", action="store_true", help="print all mouse button events from opened devices")
+    parser.add_argument("--list-devices", action="store_true", help="print detected evdev paths and exit without contacting GNOME Shell")
     parser.add_argument("-v", "--verbose", action="store_true")
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
+    if args.list_devices:
+        for path in discover_device_paths(args.device):
+            print(path)
+        return 0
+
     try:
         daemon = Mouse5Daemon(args)
         daemon.run()
