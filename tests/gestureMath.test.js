@@ -2,29 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    DragDecision,
-    appendSample,
-    decideDrag,
+    EDGE_MAX_OVERSHOOT,
+    FEEL_PRESETS,
+    MACOS_SPACE_SEPARATOR_WIDTH,
+    MAX_TRACKING_MULTIPLIER,
+    TRACKING_BOOST,
+    clampToRange,
+    edgeRubberBandProgress,
+    macosSpaceTrackingMultiplier,
+    nativeSwipeAnimationDuration,
+    outsideRange,
     pointerDeltaToSwipeDelta,
-    releaseProgressForDrag,
-    trimSamples,
-    velocityFromSamples,
+    rubberBandProgress,
+    thresholdProgressForDrag,
+    workspaceTrackingMultiplier,
 } from '../mouse5-workspace-gesture@codex.local/lib/gestureMath.js';
-
-test('movement stays pending below the drag threshold', () => {
-    assert.deepEqual(decideDrag(10, 5, 16), {
-        decision: DragDecision.PENDING,
-        distance: Math.hypot(10, 5),
-    });
-});
-
-test('horizontal movement starts a workspace drag after threshold', () => {
-    assert.equal(decideDrag(-20, 4, 16).decision, DragDecision.START_HORIZONTAL);
-});
-
-test('vertical-dominant movement is ignored as a workspace drag', () => {
-    assert.equal(decideDrag(8, 24, 16).decision, DragDecision.IGNORE_VERTICAL);
-});
 
 test('pointer delta maps left drag to next-workspace progress by default', () => {
     assert.equal(pointerDeltaToSwipeDelta(-25), 25);
@@ -38,64 +30,150 @@ test('direction can be inverted and scaled', () => {
     }), -30);
 });
 
-test('sample trimming keeps only the recent velocity window', () => {
-    const samples = [
-        {time: 0, value: 0},
-        {time: 100, value: 10},
-        {time: 240, value: 30},
-    ];
-
-    assert.deepEqual(trimSamples(samples, 240, 150), [
-        {time: 100, value: 10},
-        {time: 240, value: 30},
-    ]);
+test('rubber band leaves in-range progress unchanged', () => {
+    assert.equal(rubberBandProgress(0.5, 0, 1), 0.5);
 });
 
-test('appendSample trims older samples and velocity is pixels per ms', () => {
-    let samples = [];
-    samples = appendSample(samples, 0, 0, 150);
-    samples = appendSample(samples, 100, 30, 150);
-    samples = appendSample(samples, 180, 70, 150);
-
-    assert.deepEqual(samples, [
-        {time: 100, value: 30},
-        {time: 180, value: 70},
-    ]);
-    assert.equal(velocityFromSamples(samples), 0.5);
+test('rubber band damps progress outside the lower edge', () => {
+    const progress = rubberBandProgress(-0.5, 0, 1);
+    assert(progress < 0);
+    assert(progress > -EDGE_MAX_OVERSHOOT);
 });
 
-test('slow release returns to the current workspace before halfway', () => {
-    assert.equal(releaseProgressForDrag({
-        points: [0, 1, 2],
-        initialProgress: 1,
-        progress: 1.49,
-        velocity: 0,
+test('rubber band damps progress outside the upper edge', () => {
+    const progress = rubberBandProgress(1.5, 0, 1);
+    assert(progress > 1);
+    assert(progress < 1 + EDGE_MAX_OVERSHOOT);
+});
+
+test('rubber band clamps exactly when overshoot is disabled', () => {
+    assert.equal(rubberBandProgress(1.5, 0, 1, {
+        resistance: 0,
+        maxOvershoot: 0,
     }), 1);
 });
 
-test('slow release switches to the nearest workspace after halfway', () => {
-    assert.equal(releaseProgressForDrag({
+test('clamp to range handles reversed snap point order', () => {
+    assert.equal(clampToRange(1, 0, -3), 0);
+    assert.equal(clampToRange(-4, 0, -3), -3);
+    assert.equal(clampToRange(-2, 0, -3), -2);
+});
+
+test('edge rubber band only stretches beyond global workspace edges', () => {
+    assert.equal(edgeRubberBandProgress(0.5, 1, 0, 3), 1);
+
+    const lowerEdgeProgress = edgeRubberBandProgress(-0.5, 0, 0, 3);
+    assert(lowerEdgeProgress < 0);
+    assert(lowerEdgeProgress > -EDGE_MAX_OVERSHOOT);
+});
+
+test('outside range handles reversed snap point order', () => {
+    assert.equal(outsideRange(-1, 0, -3), false);
+    assert.equal(outsideRange(1, 0, -3), true);
+    assert.equal(outsideRange(-4, 0, -3), true);
+});
+
+test('slow swipe threshold switches before halfway', () => {
+    assert.equal(thresholdProgressForDrag({
         points: [0, 1, 2],
-        initialProgress: 1,
-        progress: 1.51,
-        velocity: 0,
+        originProgress: 1,
+        progress: 1.29,
+        threshold: 0.3,
+    }), 1);
+    assert.equal(thresholdProgressForDrag({
+        points: [0, 1, 2],
+        originProgress: 1,
+        progress: 1.3,
+        threshold: 0.3,
     }), 2);
 });
 
-test('slow release chooses the nearest snap point with non-unit spacing', () => {
-    assert.equal(releaseProgressForDrag({
-        points: [0, 2, 4],
-        initialProgress: 2,
-        progress: 3.1,
-        velocity: 0,
-    }), 4);
+test('slow swipe threshold supports both directions and long drags', () => {
+    assert.equal(thresholdProgressForDrag({
+        points: [0, 1, 2, 3],
+        originProgress: 2,
+        progress: 1.7,
+        threshold: 0.3,
+    }), 1);
+    assert.equal(thresholdProgressForDrag({
+        points: [0, 1, 2, 3],
+        originProgress: 0,
+        progress: 1.35,
+        threshold: 0.3,
+    }), 2);
 });
 
-test('release can still use velocity before the nearest snap point changes', () => {
-    assert.equal(releaseProgressForDrag({
-        points: [0, 1, 2],
-        initialProgress: 1,
-        progress: 1.05,
-        velocity: 0.5,
-    }), 2);
+test('macOS space tracking follows Mac Mouse Fix dock-swipe geometry', () => {
+    assert.equal(MACOS_SPACE_SEPARATOR_WIDTH, 63);
+
+    assert.equal(macosSpaceTrackingMultiplier({
+        workspaceCount: 2,
+        monitorWidth: 1920,
+        baseDistance: 1920,
+    }), 3840 / 1983);
+
+    assert.equal(macosSpaceTrackingMultiplier({
+        workspaceCount: 4,
+        monitorWidth: 1920,
+        baseDistance: 1920,
+    }), 2560 / 1983);
+});
+
+test('macOS space tracking falls back to native scale for invalid geometry', () => {
+    assert.equal(macosSpaceTrackingMultiplier({workspaceCount: 1, monitorWidth: 1920}), 1);
+    assert.equal(macosSpaceTrackingMultiplier({workspaceCount: 4, monitorWidth: 0}), 1);
+    assert.equal(macosSpaceTrackingMultiplier({workspaceCount: 4, monitorWidth: 1920, baseDistance: 0}), 1);
+});
+
+test('workspace tracking boost makes full-screen mouse movement cover a workspace', () => {
+    const multiplier = workspaceTrackingMultiplier({
+        workspaceCount: 4,
+        monitorWidth: 3840,
+        baseDistance: 3840,
+        trackingBoost: TRACKING_BOOST,
+    });
+
+    assert(multiplier > 3.1);
+    assert(multiplier <= MAX_TRACKING_MULTIPLIER);
+});
+
+test('workspace tracking boost is capped for small workspace counts', () => {
+    assert.equal(workspaceTrackingMultiplier({
+        workspaceCount: 2,
+        monitorWidth: 3840,
+        baseDistance: 3840,
+        trackingBoost: TRACKING_BOOST,
+    }), MAX_TRACKING_MULTIPLIER);
+});
+
+test('feel presets expose macOS-like and conservative options', () => {
+    assert.equal(FEEL_PRESETS.macos.edgeMaxOvershoot > 0, true);
+    assert.equal(FEEL_PRESETS.macos.slowSwipeThreshold, 0.3);
+    assert.equal(FEEL_PRESETS.macos.macosTracking, true);
+    assert.equal(FEEL_PRESETS.macos.trackingBoost, TRACKING_BOOST);
+    assert.equal(FEEL_PRESETS.gnome.edgeMaxOvershoot, 0);
+    assert.equal(FEEL_PRESETS.gnome.slowSwipeThreshold, 0.5);
+    assert.equal(FEEL_PRESETS.gnome.springVelocityThreshold, 3);
+    assert.equal(FEEL_PRESETS.gnome.macosTracking, false);
+    assert.equal(FEEL_PRESETS.gnome.trackingBoost, 1);
+    assert.equal(FEEL_PRESETS.quick.allowLongSwipes, true);
+});
+
+test('native swipe duration follows GNOME-style velocity projection timing', () => {
+    assert.equal(nativeSwipeAnimationDuration({
+        progress: 0,
+        endProgress: 1,
+        velocity: 20,
+        distance: 1000,
+    }), 150);
+});
+
+test('native swipe duration gives edge rebound time for visual overshoot', () => {
+    assert.equal(nativeSwipeAnimationDuration({
+        progress: 0,
+        visualProgress: -0.12,
+        endProgress: 0,
+        velocity: 0,
+        distance: 1000,
+    }), 180);
 });

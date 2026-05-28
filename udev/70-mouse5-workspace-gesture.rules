@@ -1,0 +1,5 @@
+# Grant the active graphical session access to mouse evdev nodes.
+#
+# systemd-logind consumes TAG+="uaccess" and applies per-session ACLs, so this
+# avoids adding the user to the broad input group while still surviving replug.
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", TAG+="uaccess"

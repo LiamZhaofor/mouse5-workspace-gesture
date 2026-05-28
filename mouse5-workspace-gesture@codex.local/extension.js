@@ -2,30 +2,39 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
-import Shell from 'gi://Shell';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {
-    DEFAULT_BUTTON_NUMBER,
-    DEFAULT_DRAG_THRESHOLD,
     DEFAULT_SENSITIVITY,
-    DragDecision,
-    appendSample,
-    decideDrag,
+    EDGE_MAX_OVERSHOOT,
+    EDGE_RESISTANCE,
+    FEEL_PRESETS,
+    SLOW_SWIPE_THRESHOLD,
+    SPRING_VELOCITY_THRESHOLD,
+    TRACKING_BOOST,
+    clampToRange,
+    edgeRubberBandProgress,
     finiteOr,
+    nativeSwipeAnimationDuration,
+    outsideRange,
     pointerDeltaToSwipeDelta,
-    releaseProgressForDrag,
-    trimSamples,
-    velocityFromSamples,
+    thresholdProgressForDrag,
+    workspaceTrackingMultiplier,
 } from './lib/gestureMath.js';
+
+const EDGE_REBOUND_MODE =
+    Clutter.AnimationMode.EASE_OUT_SINE ?? Clutter.AnimationMode.EASE_OUT_QUAD;
+const NORMAL_RELEASE_MODE = Clutter.AnimationMode.EASE_OUT_CUBIC;
+const OVERSHOOT_EPSILON = 0.004;
+const EDGE_REBOUND_MIN_DURATION = 220;
+const EDGE_REBOUND_MAX_DURATION = 380;
+const EDGE_REBOUND_DURATION_MULTIPLIER = 1.45;
 
 const State = Object.freeze({
     IDLE: 'idle',
-    PRESSED: 'pressed',
     DRAGGING: 'dragging',
-    IGNORED: 'ignored',
 });
 
 const DBUS_NAME = 'local.codex.Mouse5WorkspaceGesture';
@@ -37,6 +46,9 @@ const DBUS_XML = `
       <arg type="s" name="version" direction="out"/>
     </method>
     <method name="OpenOverview"/>
+    <method name="OverviewActive">
+      <arg type="b" name="active" direction="out"/>
+    </method>
     <method name="GetPointer">
       <arg type="d" name="x" direction="out"/>
       <arg type="d" name="y" direction="out"/>
@@ -65,28 +77,26 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
         this._state = State.IDLE;
-        this._eventId = 0;
         this._exportDbus();
         this._logDebug('enabled; Mouse5 input is handled by the evdev daemon');
     }
 
     disable() {
-        if (this._eventId) {
-            global.stage.disconnect(this._eventId);
-            this._eventId = 0;
-        }
-
         this._unexportDbus();
         this._cancelActiveGesture();
         this._settings = null;
     }
 
     Ping() {
-        return '4';
+        return '10';
     }
 
     OpenOverview() {
         this._toggleOverview();
+    }
+
+    OverviewActive() {
+        return Boolean(Main.overview.visible || Main.overview.visibleTarget);
     }
 
     GetPointer() {
@@ -114,156 +124,23 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
             this._endManualWorkspaceSwipeWithVelocity(Number(pointerVelocity));
 
         this._resetGestureState();
-        this._popGrab();
     }
 
     CancelSwipe() {
         this._cancelActiveGesture();
     }
 
-    _onCapturedEvent(_actor, event) {
-        const type = event.type();
-
-        if (type === Clutter.EventType.BUTTON_PRESS) {
-            this._logButtonEvent('button-press', event);
-            return this._handleButtonPress(event);
-        }
-
-        if (this._state === State.IDLE)
-            return Clutter.EVENT_PROPAGATE;
-
-        if (type === Clutter.EventType.MOTION)
-            return this._handleMotion(event);
-
-        if (type === Clutter.EventType.BUTTON_RELEASE) {
-            this._logButtonEvent('button-release', event);
-            return this._handleButtonRelease(event);
-        }
-
-        return Clutter.EVENT_STOP;
-    }
-
-    _handleButtonPress(event) {
-        if (this._state !== State.IDLE)
-            return Clutter.EVENT_STOP;
-
-        if (this._eventButton(event) !== this._buttonNumber())
-            return Clutter.EVENT_PROPAGATE;
-
-        const [x, y] = this._eventCoords(event);
-        const time = this._eventTime(event);
-
-        this._state = State.PRESSED;
-        this._pressX = x;
-        this._pressY = y;
-        this._lastX = x;
-        this._lastY = y;
-        this._pressTime = time;
-        this._pushGrab();
-
-        return Clutter.EVENT_STOP;
-    }
-
-    _handleMotion(event) {
-        const [x, y] = this._eventCoords(event);
-
-        if (this._state === State.PRESSED) {
-            const totalDx = x - this._pressX;
-            const totalDy = y - this._pressY;
-            const threshold = this._dragThreshold();
-            const {decision} = decideDrag(totalDx, totalDy, threshold);
-
-            if (decision === DragDecision.PENDING)
-                return Clutter.EVENT_STOP;
-
-            if (decision === DragDecision.IGNORE_VERTICAL) {
-                this._state = State.IGNORED;
-                return Clutter.EVENT_STOP;
-            }
-
-            if (!this._beginWorkspaceSwipeAt(x, y, this._eventTime(event))) {
-                this._state = State.IGNORED;
-                return Clutter.EVENT_STOP;
-            }
-
-            this._state = State.DRAGGING;
-
-            const activationX = this._pressX + Math.sign(totalDx) * threshold;
-            this._lastX = activationX;
-            this._lastY = y;
-            this._updateWorkspaceSwipeDelta(x - activationX, this._eventTime(event));
-
-            return Clutter.EVENT_STOP;
-        }
-
-        if (this._state === State.DRAGGING) {
-            const dx = x - this._lastX;
-            this._lastX = x;
-            this._lastY = y;
-            this._updateWorkspaceSwipeDelta(dx, this._eventTime(event));
-        }
-
-        return Clutter.EVENT_STOP;
-    }
-
-    _handleButtonRelease(event) {
-        if (this._eventButton(event) !== this._buttonNumber())
-            return Clutter.EVENT_STOP;
-
-        const shouldOpenOverview =
-            this._state === State.PRESSED && this._clickOpensOverview();
-
-        if (this._state === State.DRAGGING)
-            this._endWorkspaceSwipe(event);
-
-        this._resetGestureState();
-        this._popGrab();
-
-        if (shouldOpenOverview)
-            this._toggleOverview();
-
-        return Clutter.EVENT_STOP;
-    }
-
-    _beginWorkspaceSwipeAt(x, y, time) {
-        const tracker = this._workspaceSwipeTracker();
-
-        if (!this._trackerSupportsMouseGesture(tracker)) {
-            this._warnOnce('GNOME workspace swipe internals are unavailable; Mouse5 drag is disabled.');
-            return false;
-        }
-
-        if (!tracker.enabled || Main.overview.visible) {
-            this._warnOnce('Workspace swipe tracker is currently disabled; Mouse5 drag is ignored.');
-            return false;
-        }
-
-        if (global.workspace_manager.get_n_workspaces() < 2)
-            return false;
-
-        try {
-            tracker._beginTouchpadGesture(this, time, x, y);
-        } catch (error) {
-            reportError(error, 'Failed to begin Mouse5 workspace swipe');
-            return false;
-        }
-
-        this._tracker = tracker;
-        this._swipeDistance = this._currentSwipeDistance(tracker);
-        this._swipeOffset = 0;
-        this._swipeSamples = appendSample([], time, 0);
-        this._gestureSensitivity = this._sensitivity();
-        this._gestureInvertDirection = this._invertDirection();
-
-        return true;
-    }
-
     _beginManualWorkspaceSwipeAt(x, y) {
         const controller = Main.wm?._workspaceAnimation;
+        const tracker = this._workspaceSwipeTracker();
         if (!this._controllerSupportsManualGesture(controller)) {
             this._warnOnce('GNOME workspace animation internals are unavailable; Mouse5 drag is disabled.');
             return false;
         }
+
+        const hasNativeProjection = this._trackerSupportsNativeProjection(tracker);
+        if (!hasNativeProjection)
+            this._warnOnce('GNOME SwipeTracker projection internals are unavailable; using conservative release fallback.');
 
         if (Main.overview.visible) {
             this._warnOnce('Overview is visible; Mouse5 drag is ignored.');
@@ -299,22 +176,50 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
 
             const points = monitorGroup.getSnapPoints();
             const currentIndex = this._closestPointIndex(points, cancelProgress);
+            const allowLongSwipes = this._allowLongSwipes();
+            const lower = allowLongSwipes
+                ? points[0]
+                : points[Math.max(currentIndex - 1, 0)];
+            const upper = allowLongSwipes
+                ? points[points.length - 1]
+                : points[Math.min(currentIndex + 1, points.length - 1)];
+            const edgeLower = points[0];
+            const edgeUpper = points[points.length - 1];
+            const previousAllowLongSwipes = tracker?.allowLongSwipes;
+
+            if (hasNativeProjection) {
+                tracker.allowLongSwipes = allowLongSwipes;
+                tracker.confirmSwipe(
+                    monitorGroup.baseDistance,
+                    points,
+                    currentProgress,
+                    cancelProgress);
+            }
 
             this._manualSwipe = {
                 controller,
+                tracker: hasNativeProjection ? tracker : null,
                 monitorGroup,
-                progress: currentProgress,
+                rawProgress: currentProgress,
+                nativeProgress: currentProgress,
+                visualProgress: currentProgress,
                 initialProgress: cancelProgress,
                 cancelProgress,
                 baseDistance: monitorGroup.baseDistance,
                 points,
-                lower: points[Math.max(currentIndex - 1, 0)],
-                upper: points[Math.min(currentIndex + 1, points.length - 1)],
+                lower,
+                upper,
+                edgeLower,
+                edgeUpper,
+                edgeResistance: this._edgeResistance(),
+                edgeMaxOvershoot: this._edgeMaxOvershoot(),
+                slowSwipeThreshold: this._slowSwipeThreshold(),
+                springVelocityThreshold: this._springVelocityThreshold(),
+                previousAllowLongSwipes,
             };
 
-            this._swipeOffset = 0;
-            this._swipeSamples = appendSample([], Date.now(), 0);
-            this._gestureSensitivity = this._sensitivity();
+            this._gestureSensitivity = this._sensitivity() *
+                this._workspaceTrackingMultiplier(monitorGroup.baseDistance, monitor);
             this._gestureInvertDirection = this._invertDirection();
         } catch (error) {
             reportError(error, 'Failed to begin manual Mouse5 workspace swipe');
@@ -323,34 +228,6 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
         }
 
         return true;
-    }
-
-    _updateWorkspaceSwipeDelta(pointerDx, time) {
-        if (!this._tracker || pointerDx === 0)
-            return;
-
-        const swipeDelta = pointerDeltaToSwipeDelta(pointerDx, {
-            sensitivity: this._gestureSensitivity,
-            invertDirection: this._gestureInvertDirection,
-        });
-
-        if (swipeDelta === 0)
-            return;
-
-        this._swipeOffset += swipeDelta;
-        this._swipeSamples = appendSample(this._swipeSamples, time, this._swipeOffset);
-
-        try {
-            this._tracker._updateTouchpadGesture(
-                this,
-                time,
-                swipeDelta,
-                this._swipeDistance);
-        } catch (error) {
-            reportError(error, 'Failed to update Mouse5 workspace swipe');
-            this._state = State.IGNORED;
-            this._cancelActiveGesture();
-        }
     }
 
     _updateManualWorkspaceSwipeDelta(pointerDx, time) {
@@ -366,40 +243,35 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
             return;
 
         const swipe = this._manualSwipe;
-        swipe.progress = Math.clamp(
-            swipe.progress + swipeDelta / swipe.baseDistance,
-            swipe.lower,
-            swipe.upper);
+        const progressDelta = swipeDelta / swipe.baseDistance;
 
-        for (const group of swipe.controller._switchData.monitors)
-            group.updateSwipeForMonitor(swipe.progress, swipe.monitorGroup);
+        swipe.rawProgress += progressDelta;
+        swipe.nativeProgress = clampToRange(swipe.rawProgress, swipe.lower, swipe.upper);
+        swipe.visualProgress = edgeRubberBandProgress(
+            swipe.rawProgress,
+            swipe.nativeProgress,
+            swipe.edgeLower,
+            swipe.edgeUpper,
+            {
+                resistance: swipe.edgeResistance,
+                maxOvershoot: swipe.edgeMaxOvershoot,
+            });
 
-        this._swipeOffset += swipeDelta;
-        this._swipeSamples = appendSample(this._swipeSamples, time, this._swipeOffset);
+        if (swipe.tracker)
+            swipe.tracker._progress = swipe.nativeProgress;
+        this._applyManualSwipeProgress(swipe, swipe.visualProgress);
     }
 
-    _endWorkspaceSwipe(event) {
-        if (!this._tracker)
-            return;
-
-        const time = this._eventTime(event);
-        const samples = trimSamples(this._swipeSamples, time);
-        const velocity = velocityFromSamples(samples);
-        this._endWorkspaceSwipeWithVelocity(velocity);
+    _edgeReboundActive(swipe) {
+        return Math.abs(swipe.visualProgress - swipe.nativeProgress) > OVERSHOOT_EPSILON &&
+            outsideRange(swipe.rawProgress, swipe.edgeLower, swipe.edgeUpper);
     }
 
-    _endWorkspaceSwipeWithVelocity(velocity) {
-        if (!this._tracker)
-            return;
-
-        try {
-            if (typeof this._tracker._endGesture === 'function')
-                this._tracker._endGesture(velocity, this._swipeDistance, true);
-            else
-                this._tracker._endTouchpadGesture(this, time, this._swipeDistance);
-        } catch (error) {
-            reportError(error, 'Failed to end Mouse5 workspace swipe');
-        }
+    _edgeReboundDuration(duration) {
+        return Math.clamp(
+            duration * EDGE_REBOUND_DURATION_MULTIPLIER,
+            EDGE_REBOUND_MIN_DURATION,
+            EDGE_REBOUND_MAX_DURATION);
     }
 
     _endManualWorkspaceSwipeWithVelocity(pointerVelocity) {
@@ -412,36 +284,161 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
             invertDirection: this._gestureInvertDirection,
         });
         const endProgress = this._manualEndProgress(swipe, swipeVelocity);
-        const duration = this._manualEndDuration(swipe.progress, endProgress, swipeVelocity);
+        const duration = this._manualEndDuration(swipe, endProgress, swipeVelocity);
 
         try {
-            swipe.controller._switchWorkspaceEnd(null, duration, endProgress);
+            this._animateManualWorkspaceSwipeEnd(swipe, duration, endProgress, swipeVelocity);
         } catch (error) {
             reportError(error, 'Failed to end manual Mouse5 workspace swipe');
             this._cancelManualWorkspaceSwipe();
         } finally {
+            this._resetNativeTracker(swipe);
             this._manualSwipe = null;
         }
     }
 
     _manualEndProgress(swipe, swipeVelocity) {
-        return releaseProgressForDrag({
+        const tracker = swipe.tracker;
+        if (!tracker)
+            return this._slowSwipeEndProgress(
+                swipe,
+                this._fallbackEndProgress(swipe, swipeVelocity));
+
+        tracker._progress = swipe.nativeProgress;
+
+        try {
+            const projectedEndProgress =
+                tracker._getEndProgress(swipeVelocity, swipe.baseDistance, true);
+            return this._slowSwipeEndProgress(swipe, projectedEndProgress);
+        } catch (error) {
+            reportError(error, 'Failed to use GNOME SwipeTracker projection');
+            return this._slowSwipeEndProgress(
+                swipe,
+                this._fallbackEndProgress(swipe, swipeVelocity));
+        }
+    }
+
+    _slowSwipeEndProgress(swipe, projectedEndProgress) {
+        if (Math.abs(projectedEndProgress - swipe.cancelProgress) > OVERSHOOT_EPSILON)
+            return projectedEndProgress;
+
+        return thresholdProgressForDrag({
             points: swipe.points,
-            initialProgress: swipe.initialProgress,
-            progress: swipe.progress,
-            velocity: swipeVelocity,
+            originProgress: swipe.cancelProgress,
+            progress: swipe.nativeProgress,
+            threshold: swipe.slowSwipeThreshold,
         });
     }
 
-    _manualEndDuration(progress, endProgress, swipeVelocity) {
-        if (progress === endProgress)
-            return 120;
+    _fallbackEndProgress(swipe, swipeVelocity) {
+        const velocityProgress = swipeVelocity / swipe.baseDistance;
+        if (Math.abs(velocityProgress) > swipe.springVelocityThreshold) {
+            const direction = Math.sign(velocityProgress);
+            const currentIndex = this._closestPointIndex(swipe.points, swipe.cancelProgress);
+            const targetIndex = Math.clamp(
+                currentIndex + direction,
+                0,
+                swipe.points.length - 1);
+            return swipe.points[targetIndex];
+        }
 
-        const progressVelocity = Math.abs(swipeVelocity / this._manualSwipe.baseDistance);
-        if (progressVelocity > 0)
-            return Math.clamp(Math.abs((progress - endProgress) / progressVelocity) * 3, 100, 300);
+        return swipe.points[this._closestPointIndex(swipe.points, swipe.nativeProgress)];
+    }
 
-        return 180;
+    _manualEndDuration(swipe, endProgress, swipeVelocity) {
+        const duration = nativeSwipeAnimationDuration({
+            progress: swipe.nativeProgress,
+            visualProgress: swipe.visualProgress,
+            endProgress,
+            velocity: swipeVelocity,
+            distance: swipe.baseDistance,
+        });
+
+        if (this._edgeReboundActive(swipe))
+            return this._edgeReboundDuration(duration);
+
+        return duration;
+    }
+
+    _animateManualWorkspaceSwipeEnd(swipe, duration, endProgress, swipeVelocity) {
+        const switchData = swipe.controller._switchData;
+        if (!switchData)
+            return;
+
+        switchData.gestureActivated = true;
+
+        const newWorkspace = switchData.baseMonitorGroup.findClosestWorkspace(endProgress);
+        const endTime = Clutter.get_current_event_time();
+        const mode = this._releaseAnimationMode(swipe);
+
+        for (const monitorGroup of switchData.monitors) {
+            monitorGroup.remove_all_transitions();
+
+            const progress = monitorGroup.getWorkspaceProgress(newWorkspace);
+            const params = {duration, mode};
+
+            if (monitorGroup.index === Main.layoutManager.primaryIndex) {
+                params.onComplete = () => {
+                    if (!newWorkspace.active)
+                        newWorkspace.activate(endTime);
+                    swipe.controller._finishWorkspaceSwitch(switchData);
+                };
+            }
+
+            monitorGroup.ease_property('progress', progress, params);
+        }
+    }
+
+    _releaseAnimationMode(swipe) {
+        return this._edgeReboundActive(swipe)
+            ? EDGE_REBOUND_MODE
+            : NORMAL_RELEASE_MODE;
+    }
+
+    _applyManualSwipeProgress(swipe, progress) {
+        const switchData = swipe.controller._switchData;
+        if (!switchData)
+            return;
+
+        for (const group of switchData.monitors)
+            group.progress = this._interpolateMonitorProgress(progress, swipe.monitorGroup, group);
+    }
+
+    _interpolateMonitorProgress(progress, baseGroup, targetGroup) {
+        if (targetGroup === baseGroup)
+            return progress;
+
+        const basePoints = baseGroup.getSnapPoints();
+        const targetPoints = targetGroup.getSnapPoints();
+        if (basePoints.length !== targetPoints.length || basePoints.length === 0)
+            return progress;
+
+        if (basePoints.length === 1)
+            return targetPoints[0];
+
+        let lowerIndex = 0;
+        let upperIndex = 1;
+        if (progress >= basePoints[basePoints.length - 1]) {
+            lowerIndex = basePoints.length - 2;
+            upperIndex = basePoints.length - 1;
+        } else {
+            for (let i = 0; i < basePoints.length - 1; i++) {
+                if (progress <= basePoints[i + 1]) {
+                    lowerIndex = i;
+                    upperIndex = i + 1;
+                    break;
+                }
+            }
+        }
+
+        const lower = basePoints[lowerIndex];
+        const upper = basePoints[upperIndex];
+        if (lower === upper)
+            return targetPoints[lowerIndex];
+
+        const t = (progress - lower) / (upper - lower);
+        return targetPoints[lowerIndex] +
+            (targetPoints[upperIndex] - targetPoints[lowerIndex]) * t;
     }
 
     _exportDbus() {
@@ -456,7 +453,7 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
     }
 
     _toggleOverview() {
-        if (Main.overview.visibleTarget)
+        if (Main.overview.visible || Main.overview.visibleTarget)
             Main.overview.hide();
         else
             Main.overview.show();
@@ -478,19 +475,7 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
         if (this._state === State.DRAGGING && this._manualSwipe)
             this._cancelManualWorkspaceSwipe();
 
-        if (this._state === State.DRAGGING && this._tracker) {
-            try {
-                if (typeof this._tracker._interrupt === 'function')
-                    this._tracker._interrupt();
-                else
-                    this._tracker._endGesture?.(0, this._swipeDistance, true);
-            } catch (error) {
-                reportError(error, 'Failed to cancel Mouse5 workspace swipe');
-            }
-        }
-
         this._resetGestureState();
-        this._popGrab();
     }
 
     _cancelManualWorkspaceSwipe() {
@@ -499,70 +484,45 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
         } catch (error) {
             reportError(error, 'Failed to cancel manual Mouse5 workspace swipe');
         } finally {
+            this._resetNativeTracker(this._manualSwipe);
             this._manualSwipe = null;
+        }
+    }
+
+    _resetNativeTracker(swipe) {
+        const tracker = swipe?.tracker;
+        try {
+            if (tracker && typeof swipe.previousAllowLongSwipes === 'boolean')
+                tracker.allowLongSwipes = swipe.previousAllowLongSwipes;
+            tracker?._reset?.();
+        } catch (error) {
+            reportError(error, 'Failed to reset GNOME SwipeTracker state');
         }
     }
 
     _resetGestureState() {
         this._state = State.IDLE;
-        this._pressX = 0;
-        this._pressY = 0;
-        this._lastX = 0;
-        this._lastY = 0;
-        this._pressTime = 0;
-        this._tracker = null;
-        this._swipeDistance = 1;
-        this._swipeOffset = 0;
-        this._swipeSamples = [];
         this._manualSwipe = null;
         this._gestureSensitivity = DEFAULT_SENSITIVITY;
         this._gestureInvertDirection = false;
-    }
-
-    _pushGrab() {
-        if (this._grab)
-            return;
-
-        try {
-            this._grab = Main.pushModal(global.stage, {
-                actionMode: Shell.ActionMode.NORMAL,
-            });
-        } catch (error) {
-            reportError(error, 'Failed to grab pointer for Mouse5 gesture');
-            this._grab = null;
-        }
-    }
-
-    _popGrab() {
-        if (!this._grab)
-            return;
-
-        try {
-            Main.popModal(this._grab);
-        } catch (error) {
-            reportError(error, 'Failed to release Mouse5 gesture pointer grab');
-        } finally {
-            this._grab = null;
-        }
     }
 
     _workspaceSwipeTracker() {
         return Main.wm?._workspaceAnimation?._swipeTracker ?? null;
     }
 
-    _trackerSupportsMouseGesture(tracker) {
-        return tracker &&
-            typeof tracker._beginTouchpadGesture === 'function' &&
-            typeof tracker._updateTouchpadGesture === 'function' &&
-            (typeof tracker._endGesture === 'function' ||
-                typeof tracker._endTouchpadGesture === 'function');
-    }
-
     _controllerSupportsManualGesture(controller) {
         return controller &&
             typeof controller._prepareWorkspaceSwitch === 'function' &&
             typeof controller._findMonitorGroup === 'function' &&
-            typeof controller._switchWorkspaceEnd === 'function';
+            typeof controller._finishWorkspaceSwitch === 'function';
+    }
+
+    _trackerSupportsNativeProjection(tracker) {
+        return tracker &&
+            typeof tracker.confirmSwipe === 'function' &&
+            typeof tracker._getEndProgress === 'function' &&
+            typeof tracker._reset === 'function';
     }
 
     _closestPointIndex(points, progress) {
@@ -590,23 +550,17 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
         return global.display.get_monitor_index_for_rect(rect);
     }
 
-    _currentSwipeDistance(tracker) {
-        const trackerDistance = Number(tracker.distance);
-        if (Number.isFinite(trackerDistance) && trackerDistance > 0)
-            return trackerDistance;
-
-        const [pointerX, pointerY] = global.get_pointer();
-        const rect = new Mtk.Rectangle({
-            x: pointerX,
-            y: pointerY,
-            width: 1,
-            height: 1,
-        });
-        const monitor = global.display.get_monitor_index_for_rect(rect);
-        const monitorInfo = Main.layoutManager.monitors[monitor] ??
+    _workspaceTrackingMultiplier(baseDistance, monitorIndex) {
+        const monitorInfo = Main.layoutManager.monitors[monitorIndex] ??
             Main.layoutManager.primaryMonitor;
 
-        return Math.max(1, finiteOr(monitorInfo?.width, global.stage.width));
+        return workspaceTrackingMultiplier({
+            workspaceCount: global.workspace_manager.get_n_workspaces(),
+            monitorWidth: finiteOr(monitorInfo?.width, global.stage.width),
+            baseDistance,
+            macosTracking: this._macosTracking(),
+            trackingBoost: this._trackingBoost(),
+        });
     }
 
     _warnOnce(message) {
@@ -617,41 +571,9 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
         console.warn(`[${this.metadata.uuid}] ${message}`);
     }
 
-    _logButtonEvent(label, event) {
-        if (!this._debugLogging())
-            return;
-
-        const [x, y] = this._eventCoords(event);
-        console.warn(`[${this.metadata.uuid}] ${label}: button=${this._eventButton(event)} x=${Math.round(x)} y=${Math.round(y)} state=${this._state} target=${this._buttonNumber()}`);
-    }
-
     _logDebug(message) {
         if (this._debugLogging())
             console.warn(`[${this.metadata.uuid}] ${message}`);
-    }
-
-    _eventButton(event) {
-        try {
-            return event.get_button();
-        } catch {
-            return 0;
-        }
-    }
-
-    _eventCoords(event) {
-        try {
-            return event.get_coords();
-        } catch {
-            return global.get_pointer().slice(0, 2);
-        }
-    }
-
-    _eventTime(event) {
-        try {
-            return finiteOr(event.get_time(), Clutter.get_current_event_time());
-        } catch {
-            return Clutter.get_current_event_time();
-        }
     }
 
     _settingValue(key, fallback, getter) {
@@ -670,28 +592,70 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
         }
     }
 
-    _buttonNumber() {
-        return this._settingValue('button-number', DEFAULT_BUTTON_NUMBER,
-            (settings, key) => settings.get_int(key));
+    _feelPreset() {
+        const preset = this._settingValue('gesture-preset', 'custom',
+            (settings, key) => settings.get_string(key));
+
+        return FEEL_PRESETS[preset] ? preset : 'custom';
     }
 
-    _dragThreshold() {
-        return this._settingValue('drag-threshold', DEFAULT_DRAG_THRESHOLD,
-            (settings, key) => settings.get_int(key));
+    _presetValue(name, fallback) {
+        const preset = FEEL_PRESETS[this._feelPreset()];
+        const value = preset?.[name];
+
+        return value ?? fallback;
     }
 
     _sensitivity() {
-        return this._settingValue('sensitivity', DEFAULT_SENSITIVITY,
-            (settings, key) => settings.get_double(key));
+        return this._presetValue('sensitivity',
+            this._settingValue('sensitivity', DEFAULT_SENSITIVITY,
+                (settings, key) => settings.get_double(key)));
+    }
+
+    _edgeResistance() {
+        return this._presetValue('edgeResistance',
+            this._settingValue('edge-resistance', EDGE_RESISTANCE,
+                (settings, key) => settings.get_double(key)));
+    }
+
+    _edgeMaxOvershoot() {
+        return this._presetValue('edgeMaxOvershoot',
+            this._settingValue('edge-max-overshoot', EDGE_MAX_OVERSHOOT,
+                (settings, key) => settings.get_double(key)));
+    }
+
+    _slowSwipeThreshold() {
+        return this._presetValue('slowSwipeThreshold',
+            this._settingValue('slow-swipe-threshold', SLOW_SWIPE_THRESHOLD,
+                (settings, key) => settings.get_double(key)));
+    }
+
+    _springVelocityThreshold() {
+        return this._presetValue('springVelocityThreshold',
+            this._settingValue('spring-velocity-threshold', SPRING_VELOCITY_THRESHOLD,
+                (settings, key) => settings.get_double(key)));
+    }
+
+    _allowLongSwipes() {
+        return this._presetValue('allowLongSwipes',
+            this._settingValue('allow-long-swipes', false,
+                (settings, key) => settings.get_boolean(key)));
+    }
+
+    _macosTracking() {
+        return this._presetValue('macosTracking',
+            this._settingValue('macos-tracking', true,
+                (settings, key) => settings.get_boolean(key)));
+    }
+
+    _trackingBoost() {
+        return this._presetValue('trackingBoost',
+            this._settingValue('tracking-boost', TRACKING_BOOST,
+                (settings, key) => settings.get_double(key)));
     }
 
     _invertDirection() {
         return this._settingValue('invert-direction', false,
-            (settings, key) => settings.get_boolean(key));
-    }
-
-    _clickOpensOverview() {
-        return this._settingValue('click-opens-overview', true,
             (settings, key) => settings.get_boolean(key));
     }
 

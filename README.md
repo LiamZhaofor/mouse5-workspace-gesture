@@ -1,6 +1,6 @@
 # Mouse5 Workspace Gesture
 
-Version `0.1.0`.
+Version `0.1.10`.
 
 Repository: <https://github.com/LiamZhaofor/mouse5-workspace-gesture>
 
@@ -8,7 +8,7 @@ GNOME Shell 50 extension plus a small evdev helper for mouse side-button gesture
 
 - click Mouse5 to toggle Overview
 - hold Mouse5 and drag left or right to switch workspaces with a one-to-one, follow-the-pointer animation
-- release Mouse5 to snap to the nearest workspace, with fast flicks using the release velocity
+- release Mouse5 to snap with GNOME's native SwipeTracker velocity projection, with soft rubber-band rebound only at the first and last workspace edges
 
 On Wayland this needs two pieces. The helper reads Mouse5 and raw relative mouse deltas from evdev, so dragging keeps working at screen edges. The GNOME Shell extension receives those deltas over D-Bus and drives GNOME's own workspace animation internals.
 
@@ -23,8 +23,8 @@ make release
 The extension zip and reusable release archive are written to `dist/`:
 
 ```text
-dist/mouse5-workspace-gesture-0.1.0.shell-extension.zip
-dist/mouse5-workspace-gesture-0.1.0.tar.gz
+dist/mouse5-workspace-gesture-0.1.10.shell-extension.zip
+dist/mouse5-workspace-gesture-0.1.10.tar.gz
 ```
 
 Use the `.shell-extension.zip` when you only need the GNOME Shell extension. Use
@@ -42,9 +42,13 @@ LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/mutter-18:/usr/lib/gnome-shell
 
 ```bash
 make install-local
-make grant-device-access
+make install-udev-rule
 make install-daemon-service
 ```
+
+`make install-udev-rule` installs a persistent udev rule that grants the
+active graphical session read access to mouse event devices. For a one-off test
+without installing a system rule, use `make grant-device-access` instead.
 
 If GNOME does not load the extension immediately, log out and back in, then run:
 
@@ -52,17 +56,20 @@ If GNOME does not load the extension immediately, log out and back in, then run:
 gnome-extensions enable mouse5-workspace-gesture@codex.local
 ```
 
-Open the extension preferences to change the button number if your Mouse5 reports as `8` instead of the default `9`. For the helper daemon, change `EVDEV_CODE` when installing or running it.
+Open the extension preferences to tune the gesture feel. Mouse button code,
+drag threshold, click behavior, and raw motion scale are daemon service
+arguments; change `EVDEV_CODE`, `MOTION_SCALE`, or other daemon flags when
+installing or running the helper.
 
 ## Install From Release Archive
 
 On another GNOME 50 computer:
 
 ```bash
-tar -xzf mouse5-workspace-gesture-0.1.0.tar.gz
-cd mouse5-workspace-gesture-0.1.0
+tar -xzf mouse5-workspace-gesture-0.1.10.tar.gz
+cd mouse5-workspace-gesture-0.1.10
 make install-local
-make grant-device-access
+make install-udev-rule
 make install-daemon-service
 ```
 
@@ -78,7 +85,17 @@ make grant-device-access
 make run-daemon
 ```
 
-`make grant-device-access` uses `pkexec` to grant the current user temporary read access to detected mouse event devices. It is enough for testing, but it will reset after replugging or rebooting. The detector first tries `/dev/input/by-id/*event-mouse`, then `/dev/input/by-path/*event-mouse`, then mouse-like `/dev/input/event*` devices with relative X/Y axes; this covers systems that do not create `by-id` links for a mouse. `make run-daemon` reads Mouse5 from evdev and forwards Overview/workspace-swipe commands to the GNOME Shell extension over the local session bus.
+`make install-udev-rule` installs `/etc/udev/rules.d/70-mouse5-workspace-gesture.rules`.
+The rule uses `TAG+="uaccess"` so systemd-logind grants the active local
+graphical session access to mouse event devices after login, reboot, or replug.
+`make grant-device-access` remains available for temporary testing; it uses
+`pkexec` to grant the current user read access to detected mouse event devices,
+but those ACLs can reset after replugging or rebooting. The detector first tries
+`/dev/input/by-id/*event-mouse`, then `/dev/input/by-path/*event-mouse`, then
+mouse-like `/dev/input/event*` devices with relative X/Y axes; this covers
+systems that do not create `by-id` links for a mouse. `make run-daemon` reads
+Mouse5 from evdev and forwards Overview/workspace-swipe commands to the GNOME
+Shell extension over the local session bus.
 
 For normal use, install the user service:
 
@@ -86,6 +103,10 @@ For normal use, install the user service:
 make install-daemon-service
 make daemon-status
 ```
+
+The installed service runs without verbose per-click logging by default. For
+diagnostics, use `make run-daemon` in a terminal or install a verbose service
+with `make install-daemon-service SERVICE_VERBOSE=1`.
 
 The daemon intentionally uses raw evdev relative deltas instead of GNOME pointer coordinates. This avoids the edge-of-screen bug where the cursor stops moving but the physical mouse is still moving. Tune raw motion with:
 
@@ -96,8 +117,39 @@ make install-daemon-service MOTION_SCALE=0.45
 
 By default the daemon scans detected mouse event devices, so switching mice usually does not require editing the service. To pin it to one device, pass `MOUSE_DEVICE=/dev/input/by-id/...` or `MOUSE_DEVICE=/dev/input/eventX` to `make run-daemon`, `make grant-device-access`, and `make install-daemon-service`.
 
+## Gesture Feel
+
+Open the extension preferences and use the `Feel Profile` section to choose a starting point or restore the macOS-like defaults:
+
+- `macOS-like`: the default; keeps GNOME's native release target selection but adds edge rubber-banding and a soft snap-back only at the first and last workspace edges.
+- `GNOME Native`: conservative behavior with no visual edge overshoot and no edge rebound.
+- `Quick`: higher sensitivity, stronger edge stretch, and long swipes enabled for fast multi-workspace movement.
+- `Steady`: lower sensitivity and gentler edge behavior for more controlled movement.
+- `Custom`: selected automatically when you manually change any feel parameter.
+
+The exposed tuning values are:
+
+- `Sensitivity`: scales horizontal mouse motion before it reaches the workspace animation.
+- `macOS tracking geometry`: uses Mac Mouse Fix's Spaces scaling idea, `originOffsetForOneSpace / (screenWidth + 63)`, where `originOffsetForOneSpace` is `1 + 1 / (workspaceCount - 1)`. This makes the visible desktop follow a normal mouse drag farther than GNOME's raw workspace distance.
+- `Tracking boost`: extra drag-follow multiplier after geometry scaling. The macOS-like default is `2.40`, capped internally at `3.20x`, so a large physical mouse movement on a 3840px-wide display can move close to one full workspace.
+- `Slow swipe distance`: controls how far a slow drag must travel before release switches workspace; the macOS-like default is `0.30`, so slow drags switch after roughly 30% progress instead of needing to pass halfway.
+- `Allow long swipes`: lets one Mouse5 drag cross more than one workspace.
+- `Edge resistance`: controls how strongly the first or last workspace resists extra dragging.
+- `Maximum edge overshoot`: caps the visible rubber-band stretch beyond the edge workspace.
+- `Fallback flick threshold`: used only if GNOME's native release projection is unavailable; lower values make the fallback choose the adjacent workspace more often.
+
+The Shell extension uses GNOME Shell's own `SwipeTracker` projection logic for
+release velocity and snap-point selection. Normal workspace switches use a
+plain cubic release with no rebound. Rubber-band damping and a softer
+`EASE_OUT_SINE` snap-back are used only when pulling beyond the first or last
+workspace edge.
+
+If GNOME changes the private `SwipeTracker` projection API, the extension keeps
+manual dragging available and falls back to conservative nearest-workspace
+release logic instead of failing the whole gesture.
+
 On the original Rapoo mouse, `xev` confirmed the upper side button reports X button `9`, which usually maps to evdev `BTN_EXTRA` code `276`. Other mice may report a different evdev code; run the daemon with `--log-buttons` if Mouse5 still does not trigger after device access is fixed.
 
 ## Notes
 
-The implementation mirrors the Mac Mouse Fix idea at a system-design level: capture a mouse button, then translate click-and-drag into native navigation gestures. It does not copy macOS event code. On GNOME 50 it uses `Main.wm._workspaceAnimation`, which is an internal Shell API; the extension feature-detects that API and safely disables drag behavior if GNOME changes it.
+The implementation mirrors the Mac Mouse Fix idea at a system-design level: capture a mouse button, then translate click-and-drag into native navigation gestures. It does not copy macOS event code. On GNOME 50 it uses `Main.wm._workspaceAnimation`, which is an internal Shell API; the extension feature-detects that API and uses conservative fallbacks where possible if GNOME changes internals.

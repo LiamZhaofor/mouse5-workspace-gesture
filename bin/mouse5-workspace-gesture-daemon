@@ -210,6 +210,13 @@ class ShellBridge:
     def open_overview(self):
         self._call("OpenOverview")
 
+    def overview_active(self):
+        try:
+            result = self._call("OverviewActive")
+            return bool(result.unpack()[0])
+        except GLib.Error:
+            return self._get_overview_active()
+
     def toggle_overview(self):
         active = self._get_overview_active()
         self.shell_properties.call_sync(
@@ -303,6 +310,8 @@ class Mouse5Daemon:
         self.pressed = False
         self.dragging = False
         self.ignored_until_release = False
+        self.pressed_in_overview = False
+        self.swipe_unavailable_until_release = False
         self.active_device = None
         self.press_time = 0.0
         self.last_input_time = 0.0
@@ -466,6 +475,8 @@ class Mouse5Daemon:
         self.pressed = True
         self.dragging = False
         self.ignored_until_release = False
+        self.pressed_in_overview = self._overview_active()
+        self.swipe_unavailable_until_release = False
         self.active_device = device
         self.press_time = now_ms()
         self.last_input_time = self.press_time
@@ -488,14 +499,21 @@ class Mouse5Daemon:
         self.log(
             f"{release_kind} dragging={self.dragging} "
             f"ignored={self.ignored_until_release} "
+            f"swipe_offset={self.swipe_offset:g} "
             f"device={self._describe_device(self.active_device)}")
 
         try:
             if self.dragging:
-                current = now_ms()
-                samples = trim_samples(self.samples, current, self.args.velocity_window)
-                velocity = velocity_from_samples(samples)
-                self.bridge.end_swipe(velocity)
+                if self._drag_should_fall_back_to_click():
+                    self.log("workspace swipe had no committed motion; treating release as click")
+                    self.bridge.cancel_swipe()
+                    if self.args.click_opens_overview:
+                        self.bridge.open_overview()
+                else:
+                    current = now_ms()
+                    samples = trim_samples(self.samples, current, self.args.velocity_window)
+                    velocity = velocity_from_samples(samples)
+                    self.bridge.end_swipe(velocity)
             elif self.pressed and not self.ignored_until_release and self.args.click_opens_overview:
                 self.bridge.open_overview()
         except GLib.Error as error:
@@ -511,6 +529,8 @@ class Mouse5Daemon:
         self.pressed = False
         self.dragging = False
         self.ignored_until_release = False
+        self.pressed_in_overview = False
+        self.swipe_unavailable_until_release = False
         self.active_device = None
         self.press_time = 0.0
         self.last_input_time = 0.0
@@ -526,6 +546,17 @@ class Mouse5Daemon:
             return "none"
 
         return f"{device.path} ({device.name})"
+
+    def _overview_active(self):
+        try:
+            return self.bridge.overview_active()
+        except GLib.Error as error:
+            self.log(f"could not read GNOME Overview state, assuming hidden: {error}")
+            return False
+
+    def _drag_should_fall_back_to_click(self):
+        threshold = max(0.0, self.args.click_release_threshold)
+        return threshold > 0 and abs(self.swipe_offset) < threshold
 
     def _active_button_down(self):
         if not self.active_device:
@@ -587,7 +618,7 @@ class Mouse5Daemon:
         if raw_dx == 0 and raw_dy == 0:
             return
 
-        if self.ignored_until_release:
+        if self.ignored_until_release or self.swipe_unavailable_until_release:
             return
 
         dx = raw_dx * self.args.motion_scale
@@ -597,6 +628,9 @@ class Mouse5Daemon:
         self.total_dy += dy
 
         if not self.dragging:
+            if self.pressed_in_overview:
+                return
+
             distance = (self.total_dx * self.total_dx + self.total_dy * self.total_dy) ** 0.5
             if distance < self.args.threshold:
                 return
@@ -606,7 +640,8 @@ class Mouse5Daemon:
                 return
 
             if not self.bridge.begin_swipe():
-                self.ignored_until_release = True
+                self.log("workspace swipe unavailable; keeping Mouse5 release as click")
+                self.swipe_unavailable_until_release = True
                 return
 
             self.dragging = True
@@ -631,6 +666,7 @@ def parse_args():
     parser.add_argument("--device", action="append", help="evdev device path. Defaults to detected mouse-like event devices")
     parser.add_argument("--evdev-code", type=int, default=276, help="evdev button code to capture. X button 9 is usually BTN_EXTRA=276")
     parser.add_argument("--threshold", type=float, default=16.0, help="drag threshold in raw pointer units")
+    parser.add_argument("--click-release-threshold", type=float, default=12.0, help="minimum forwarded swipe movement required before release counts as a workspace drag")
     parser.add_argument("--motion-scale", type=float, default=0.15, help="scale raw evdev REL_X/REL_Y counts before forwarding to GNOME Shell")
     parser.add_argument("--velocity-window", type=float, default=150.0, help="velocity sample window in ms")
     parser.add_argument("--stuck-timeout", type=float, default=2.5, help="fallback seconds before cancelling a stuck press when kernel button state cannot be polled")

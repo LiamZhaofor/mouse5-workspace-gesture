@@ -4,20 +4,72 @@
     <key name="button-number" type="i">
       <range min="1" max="32"/>
       <default>9</default>
-      <summary>Mouse button number</summary>
-      <description>The mouse button to capture. Mouse5 is usually 9, but some devices report it as 8.</description>
+      <summary>Legacy mouse button number</summary>
+      <description>Kept for compatibility with older extension versions. Current input capture is configured on the evdev daemon service with --evdev-code.</description>
     </key>
     <key name="drag-threshold" type="i">
       <range min="1" max="128"/>
       <default>16</default>
-      <summary>Drag threshold in pixels</summary>
-      <description>Pointer movement required before a Mouse5 press becomes a workspace drag instead of a click.</description>
+      <summary>Legacy drag threshold in pixels</summary>
+      <description>Kept for compatibility with older extension versions. Current drag detection is configured on the evdev daemon service with --threshold.</description>
     </key>
     <key name="sensitivity" type="d">
       <range min="0.1" max="5.0"/>
       <default>1.0</default>
       <summary>Workspace drag sensitivity</summary>
       <description>Multiplier applied to horizontal mouse movement while dragging workspaces.</description>
+    </key>
+    <key name="gesture-preset" type="s">
+      <choices>
+        <choice value="custom"/>
+        <choice value="gnome"/>
+        <choice value="macos"/>
+        <choice value="quick"/>
+        <choice value="steady"/>
+      </choices>
+      <default>'macos'</default>
+      <summary>Gesture feel preset</summary>
+      <description>Named presets for release animation, edge damping, and drag sensitivity.</description>
+    </key>
+    <key name="edge-resistance" type="d">
+      <range min="0.0" max="2.0"/>
+      <default>0.34</default>
+      <summary>Edge resistance</summary>
+      <description>How strongly dragging past the first or last workspace is damped.</description>
+    </key>
+    <key name="edge-max-overshoot" type="d">
+      <range min="0.0" max="0.6"/>
+      <default>0.16</default>
+      <summary>Maximum edge overshoot</summary>
+      <description>Maximum visual workspace progress allowed beyond the first or last reachable workspace.</description>
+    </key>
+    <key name="slow-swipe-threshold" type="d">
+      <range min="0.15" max="0.5"/>
+      <default>0.3</default>
+      <summary>Slow swipe distance</summary>
+      <description>Fraction of the distance to the next workspace that a slow drag must travel before release switches workspace.</description>
+    </key>
+    <key name="macos-tracking" type="b">
+      <default>true</default>
+      <summary>macOS tracking geometry</summary>
+      <description>Scale workspace drag distance with Mac Mouse Fix style Spaces geometry instead of GNOME's raw workspace animation distance.</description>
+    </key>
+    <key name="tracking-boost" type="d">
+      <range min="0.5" max="6.0"/>
+      <default>2.4</default>
+      <summary>Tracking boost</summary>
+      <description>Extra multiplier applied to workspace drag-follow distance after geometry scaling.</description>
+    </key>
+    <key name="spring-velocity-threshold" type="d">
+      <range min="0.05" max="3.0"/>
+      <default>0.45</default>
+      <summary>Fallback flick threshold</summary>
+      <description>Progress release speed above which the conservative fallback chooses the adjacent workspace when GNOME native release projection is unavailable. Set to 3.0 to make the fallback mostly choose the nearest workspace.</description>
+    </key>
+    <key name="allow-long-swipes" type="b">
+      <default>false</default>
+      <summary>Allow long workspace swipes</summary>
+      <description>Allow one Mouse5 drag to cross more than one workspace when enough distance or velocity is supplied.</description>
     </key>
     <key name="invert-direction" type="b">
       <default>false</default>
@@ -27,12 +79,12 @@
     <key name="click-opens-overview" type="b">
       <default>true</default>
       <summary>Open Overview on click</summary>
-      <description>Open GNOME Overview when Mouse5 is clicked without a horizontal drag.</description>
+      <description>Kept for compatibility with older extension versions. Current click behavior is configured on the evdev daemon service with --click-opens-overview or --no-click-opens-overview.</description>
     </key>
     <key name="debug-logging" type="b">
       <default>false</default>
-      <summary>Log captured mouse button events</summary>
-      <description>Write captured mouse button events to the GNOME Shell journal for troubleshooting.</description>
+      <summary>Extension debug logging</summary>
+      <description>Write extension lifecycle debug messages to the GNOME Shell journal. Use the daemon with --log-buttons for raw mouse button events.</description>
     </key>
   </schema>
 </schemalist>
