@@ -1,26 +1,29 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
+import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {
     DEFAULT_SENSITIVITY,
     EDGE_MAX_OVERSHOOT,
     EDGE_RESISTANCE,
     FEEL_PRESETS,
-    SLOW_SWIPE_THRESHOLD,
     SPRING_VELOCITY_THRESHOLD,
     TRACKING_BOOST,
     clampToRange,
     edgeRubberBandProgress,
     finiteOr,
+    interpolateSnapProgress,
     nativeSwipeAnimationDuration,
     outsideRange,
     pointerDeltaToSwipeDelta,
-    thresholdProgressForDrag,
     workspaceTrackingMultiplier,
 } from './lib/gestureMath.js';
 
@@ -31,6 +34,7 @@ const OVERSHOOT_EPSILON = 0.004;
 const EDGE_REBOUND_MIN_DURATION = 220;
 const EDGE_REBOUND_MAX_DURATION = 380;
 const EDGE_REBOUND_DURATION_MULTIPLIER = 1.45;
+const SETTINGS_ENABLED_KEY = 'enabled';
 
 const State = Object.freeze({
     IDLE: 'idle',
@@ -73,25 +77,95 @@ function reportError(error, message) {
         console.error(`${message}: ${error}`);
 }
 
+const Mouse5Indicator = GObject.registerClass(
+class Mouse5Indicator extends PanelMenu.Button {
+    _init(extension) {
+        super._init(0.0, 'Mouse5 Workspace Gesture');
+
+        this._extension = extension;
+        this._settings = extension._settings;
+        this._updating = false;
+
+        this._icon = new St.Icon({
+            icon_name: 'input-mouse-symbolic',
+            style_class: 'system-status-icon',
+        });
+        this.add_child(this._icon);
+
+        this._toggleItem = new PopupMenu.PopupSwitchMenuItem(
+            'Mouse5 Workspace Gesture',
+            this._extension._gesturesEnabled());
+        this._toggleId = this._toggleItem.connect('toggled', (_item, enabled) => {
+            if (this._updating)
+                return;
+
+            try {
+                this._settings.set_boolean(SETTINGS_ENABLED_KEY, enabled);
+            } catch (error) {
+                reportError(error, 'Failed to toggle Mouse5 workspace gesture');
+                this.sync();
+            }
+        });
+        this.menu.addMenuItem(this._toggleItem);
+
+        this.sync();
+    }
+
+    sync() {
+        const enabled = this._extension._gesturesEnabled();
+
+        this._updating = true;
+        this._toggleItem.setToggleState(enabled);
+        this._updating = false;
+
+        this._icon.opacity = enabled ? 255 : 96;
+        this.accessible_name = enabled
+            ? 'Mouse5 Workspace Gesture enabled'
+            : 'Mouse5 Workspace Gesture disabled';
+    }
+
+    destroy() {
+        if (this._toggleId) {
+            this._toggleItem.disconnect(this._toggleId);
+            this._toggleId = 0;
+        }
+
+        super.destroy();
+    }
+});
+
 export default class Mouse5WorkspaceGestureExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
         this._state = State.IDLE;
+        this._enabledChangedId = this._settings.connect(
+            `changed::${SETTINGS_ENABLED_KEY}`,
+            () => this._syncEnabledState());
+        this._addIndicator();
         this._exportDbus();
         this._logDebug('enabled; Mouse5 input is handled by the evdev daemon');
     }
 
     disable() {
+        this._removeIndicator();
+        if (this._enabledChangedId) {
+            this._settings.disconnect(this._enabledChangedId);
+            this._enabledChangedId = 0;
+        }
+
         this._unexportDbus();
         this._cancelActiveGesture();
         this._settings = null;
     }
 
     Ping() {
-        return '10';
+        return '11';
     }
 
     OpenOverview() {
+        if (!this._gesturesEnabled())
+            return;
+
         this._toggleOverview();
     }
 
@@ -105,6 +179,9 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
     }
 
     BeginSwipe() {
+        if (!this._gesturesEnabled())
+            return false;
+
         const [x, y] = global.get_pointer().slice(0, 2);
         const started = this._beginManualWorkspaceSwipeAt(x, y);
         if (started)
@@ -115,6 +192,11 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
     UpdateSwipe(pointerDx) {
         if (this._state !== State.DRAGGING)
             return;
+
+        if (!this._gesturesEnabled()) {
+            this._cancelActiveGesture();
+            return;
+        }
 
         this._updateManualWorkspaceSwipeDelta(Number(pointerDx), Date.now());
     }
@@ -128,6 +210,26 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
 
     CancelSwipe() {
         this._cancelActiveGesture();
+    }
+
+    _addIndicator() {
+        if (this._indicator)
+            return;
+
+        this._indicator = new Mouse5Indicator(this);
+        Main.panel.addToStatusArea(this.metadata.uuid, this._indicator);
+    }
+
+    _removeIndicator() {
+        this._indicator?.destroy();
+        this._indicator = null;
+    }
+
+    _syncEnabledState() {
+        if (!this._gesturesEnabled())
+            this._cancelActiveGesture();
+
+        this._indicator?.sync();
     }
 
     _beginManualWorkspaceSwipeAt(x, y) {
@@ -213,7 +315,6 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
                 edgeUpper,
                 edgeResistance: this._edgeResistance(),
                 edgeMaxOvershoot: this._edgeMaxOvershoot(),
-                slowSwipeThreshold: this._slowSwipeThreshold(),
                 springVelocityThreshold: this._springVelocityThreshold(),
                 previousAllowLongSwipes,
             };
@@ -300,34 +401,16 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
     _manualEndProgress(swipe, swipeVelocity) {
         const tracker = swipe.tracker;
         if (!tracker)
-            return this._slowSwipeEndProgress(
-                swipe,
-                this._fallbackEndProgress(swipe, swipeVelocity));
+            return this._fallbackEndProgress(swipe, swipeVelocity);
 
         tracker._progress = swipe.nativeProgress;
 
         try {
-            const projectedEndProgress =
-                tracker._getEndProgress(swipeVelocity, swipe.baseDistance, true);
-            return this._slowSwipeEndProgress(swipe, projectedEndProgress);
+            return tracker._getEndProgress(swipeVelocity, swipe.baseDistance, true);
         } catch (error) {
             reportError(error, 'Failed to use GNOME SwipeTracker projection');
-            return this._slowSwipeEndProgress(
-                swipe,
-                this._fallbackEndProgress(swipe, swipeVelocity));
+            return this._fallbackEndProgress(swipe, swipeVelocity);
         }
-    }
-
-    _slowSwipeEndProgress(swipe, projectedEndProgress) {
-        if (Math.abs(projectedEndProgress - swipe.cancelProgress) > OVERSHOOT_EPSILON)
-            return projectedEndProgress;
-
-        return thresholdProgressForDrag({
-            points: swipe.points,
-            originProgress: swipe.cancelProgress,
-            progress: swipe.nativeProgress,
-            threshold: swipe.slowSwipeThreshold,
-        });
     }
 
     _fallbackEndProgress(swipe, swipeVelocity) {
@@ -410,35 +493,7 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
 
         const basePoints = baseGroup.getSnapPoints();
         const targetPoints = targetGroup.getSnapPoints();
-        if (basePoints.length !== targetPoints.length || basePoints.length === 0)
-            return progress;
-
-        if (basePoints.length === 1)
-            return targetPoints[0];
-
-        let lowerIndex = 0;
-        let upperIndex = 1;
-        if (progress >= basePoints[basePoints.length - 1]) {
-            lowerIndex = basePoints.length - 2;
-            upperIndex = basePoints.length - 1;
-        } else {
-            for (let i = 0; i < basePoints.length - 1; i++) {
-                if (progress <= basePoints[i + 1]) {
-                    lowerIndex = i;
-                    upperIndex = i + 1;
-                    break;
-                }
-            }
-        }
-
-        const lower = basePoints[lowerIndex];
-        const upper = basePoints[upperIndex];
-        if (lower === upper)
-            return targetPoints[lowerIndex];
-
-        const t = (progress - lower) / (upper - lower);
-        return targetPoints[lowerIndex] +
-            (targetPoints[upperIndex] - targetPoints[lowerIndex]) * t;
+        return interpolateSnapProgress(progress, basePoints, targetPoints);
     }
 
     _exportDbus() {
@@ -592,6 +647,11 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
         }
     }
 
+    _gesturesEnabled() {
+        return this._settingValue(SETTINGS_ENABLED_KEY, true,
+            (settings, key) => settings.get_boolean(key));
+    }
+
     _feelPreset() {
         const preset = this._settingValue('gesture-preset', 'custom',
             (settings, key) => settings.get_string(key));
@@ -621,12 +681,6 @@ export default class Mouse5WorkspaceGestureExtension extends Extension {
     _edgeMaxOvershoot() {
         return this._presetValue('edgeMaxOvershoot',
             this._settingValue('edge-max-overshoot', EDGE_MAX_OVERSHOOT,
-                (settings, key) => settings.get_double(key)));
-    }
-
-    _slowSwipeThreshold() {
-        return this._presetValue('slowSwipeThreshold',
-            this._settingValue('slow-swipe-threshold', SLOW_SWIPE_THRESHOLD,
                 (settings, key) => settings.get_double(key)));
     }
 

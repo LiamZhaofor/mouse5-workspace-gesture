@@ -9,12 +9,12 @@ import {
     TRACKING_BOOST,
     clampToRange,
     edgeRubberBandProgress,
+    interpolateSnapProgress,
     macosSpaceTrackingMultiplier,
     nativeSwipeAnimationDuration,
     outsideRange,
     pointerDeltaToSwipeDelta,
     rubberBandProgress,
-    thresholdProgressForDrag,
     workspaceTrackingMultiplier,
 } from '../mouse5-workspace-gesture@codex.local/lib/gestureMath.js';
 
@@ -73,34 +73,15 @@ test('outside range handles reversed snap point order', () => {
     assert.equal(outsideRange(-4, 0, -3), true);
 });
 
-test('slow swipe threshold switches before halfway', () => {
-    assert.equal(thresholdProgressForDrag({
-        points: [0, 1, 2],
-        originProgress: 1,
-        progress: 1.29,
-        threshold: 0.3,
-    }), 1);
-    assert.equal(thresholdProgressForDrag({
-        points: [0, 1, 2],
-        originProgress: 1,
-        progress: 1.3,
-        threshold: 0.3,
-    }), 2);
+test('snap interpolation handles ascending and descending progress points', () => {
+    assert.equal(interpolateSnapProgress(0.5, [0, 1, 2], [10, 20, 30]), 15);
+    assert.equal(interpolateSnapProgress(-0.5, [0, -1, -2], [10, 20, 30]), 15);
 });
 
-test('slow swipe threshold supports both directions and long drags', () => {
-    assert.equal(thresholdProgressForDrag({
-        points: [0, 1, 2, 3],
-        originProgress: 2,
-        progress: 1.7,
-        threshold: 0.3,
-    }), 1);
-    assert.equal(thresholdProgressForDrag({
-        points: [0, 1, 2, 3],
-        originProgress: 0,
-        progress: 1.35,
-        threshold: 0.3,
-    }), 2);
+test('snap interpolation extrapolates from the nearest edge segment', () => {
+    assert.equal(interpolateSnapProgress(2.2, [0, 1, 2], [10, 20, 30]), 32);
+    assert.equal(interpolateSnapProgress(0.2, [0, -1, -2], [10, 20, 30]), 8);
+    assert.equal(interpolateSnapProgress(-2.2, [0, -1, -2], [10, 20, 30]), 32);
 });
 
 test('macOS space tracking follows Mac Mouse Fix dock-swipe geometry', () => {
@@ -148,15 +129,18 @@ test('workspace tracking boost is capped for small workspace counts', () => {
 
 test('feel presets expose macOS-like and conservative options', () => {
     assert.equal(FEEL_PRESETS.macos.edgeMaxOvershoot > 0, true);
-    assert.equal(FEEL_PRESETS.macos.slowSwipeThreshold, 0.3);
     assert.equal(FEEL_PRESETS.macos.macosTracking, true);
     assert.equal(FEEL_PRESETS.macos.trackingBoost, TRACKING_BOOST);
     assert.equal(FEEL_PRESETS.gnome.edgeMaxOvershoot, 0);
-    assert.equal(FEEL_PRESETS.gnome.slowSwipeThreshold, 0.5);
     assert.equal(FEEL_PRESETS.gnome.springVelocityThreshold, 3);
     assert.equal(FEEL_PRESETS.gnome.macosTracking, false);
     assert.equal(FEEL_PRESETS.gnome.trackingBoost, 1);
     assert.equal(FEEL_PRESETS.quick.allowLongSwipes, true);
+});
+
+test('feel presets leave release snap decisions to native projection', () => {
+    for (const preset of Object.values(FEEL_PRESETS))
+        assert.equal(Object.hasOwn(preset, 'slowSwipeThreshold'), false);
 });
 
 test('native swipe duration follows GNOME-style velocity projection timing', () => {

@@ -1,6 +1,6 @@
 # Mouse5 Workspace Gesture
 
-Version `0.1.10`.
+Version `0.1.11`.
 
 Repository: <https://github.com/LiamZhaofor/mouse5-workspace-gesture>
 
@@ -23,8 +23,8 @@ make release
 The extension zip and reusable release archive are written to `dist/`:
 
 ```text
-dist/mouse5-workspace-gesture-0.1.10.shell-extension.zip
-dist/mouse5-workspace-gesture-0.1.10.tar.gz
+dist/mouse5-workspace-gesture-0.1.11.shell-extension.zip
+dist/mouse5-workspace-gesture-0.1.11.tar.gz
 ```
 
 Use the `.shell-extension.zip` when you only need the GNOME Shell extension. Use
@@ -66,8 +66,8 @@ installing or running the helper.
 On another GNOME 50 computer:
 
 ```bash
-tar -xzf mouse5-workspace-gesture-0.1.10.tar.gz
-cd mouse5-workspace-gesture-0.1.10
+tar -xzf mouse5-workspace-gesture-0.1.11.tar.gz
+cd mouse5-workspace-gesture-0.1.11
 make install-local
 make install-udev-rule
 make install-daemon-service
@@ -117,6 +117,35 @@ make install-daemon-service MOTION_SCALE=0.45
 
 By default the daemon scans detected mouse event devices, so switching mice usually does not require editing the service. To pin it to one device, pass `MOUSE_DEVICE=/dev/input/by-id/...` or `MOUSE_DEVICE=/dev/input/eventX` to `make run-daemon`, `make grant-device-access`, and `make install-daemon-service`.
 
+## Gaming
+
+Use the mouse icon in the GNOME top bar to turn Mouse5 gestures on or off. When
+the switch is off, daemon requests are ignored, so Mouse5 will not open Overview
+or switch workspaces while gaming. The setting is persistent and can also be
+changed from the extension preferences.
+
+If you prefer command-line control, stop the daemon while gaming, then start it
+again afterwards:
+
+```bash
+make pause-daemon
+make resume-daemon
+```
+
+For launchers or per-game wrappers, run the game through the helper. It stops
+the daemon before launch and restores it when the game process exits:
+
+```bash
+bin/mouse5-workspace-gesture-game-mode -- steam -applaunch 123456
+make run-game GAME='steam -applaunch 123456'
+```
+
+In Steam launch options, use the helper before `%command%`:
+
+```text
+/home/zjs/.local/src/mouse5-workspace-gesture/bin/mouse5-workspace-gesture-game-mode -- %command%
+```
+
 ## Gesture Feel
 
 Open the extension preferences and use the `Feel Profile` section to choose a starting point or restore the macOS-like defaults:
@@ -132,17 +161,16 @@ The exposed tuning values are:
 - `Sensitivity`: scales horizontal mouse motion before it reaches the workspace animation.
 - `macOS tracking geometry`: uses Mac Mouse Fix's Spaces scaling idea, `originOffsetForOneSpace / (screenWidth + 63)`, where `originOffsetForOneSpace` is `1 + 1 / (workspaceCount - 1)`. This makes the visible desktop follow a normal mouse drag farther than GNOME's raw workspace distance.
 - `Tracking boost`: extra drag-follow multiplier after geometry scaling. The macOS-like default is `2.40`, capped internally at `3.20x`, so a large physical mouse movement on a 3840px-wide display can move close to one full workspace.
-- `Slow swipe distance`: controls how far a slow drag must travel before release switches workspace; the macOS-like default is `0.30`, so slow drags switch after roughly 30% progress instead of needing to pass halfway.
 - `Allow long swipes`: lets one Mouse5 drag cross more than one workspace.
 - `Edge resistance`: controls how strongly the first or last workspace resists extra dragging.
 - `Maximum edge overshoot`: caps the visible rubber-band stretch beyond the edge workspace.
 - `Fallback flick threshold`: used only if GNOME's native release projection is unavailable; lower values make the fallback choose the adjacent workspace more often.
 
 The Shell extension uses GNOME Shell's own `SwipeTracker` projection logic for
-release velocity and snap-point selection. Normal workspace switches use a
-plain cubic release with no rebound. Rubber-band damping and a softer
-`EASE_OUT_SINE` snap-back are used only when pulling beyond the first or last
-workspace edge.
+release velocity and snap-point selection; it does not add a separate slow-drag
+progress threshold on top. Normal workspace switches use a plain cubic release
+with no rebound. Rubber-band damping and a softer `EASE_OUT_SINE` snap-back are
+used only when pulling beyond the first or last workspace edge.
 
 If GNOME changes the private `SwipeTracker` projection API, the extension keeps
 manual dragging available and falls back to conservative nearest-workspace

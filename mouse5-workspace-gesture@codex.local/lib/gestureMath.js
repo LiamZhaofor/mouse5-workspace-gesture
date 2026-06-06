@@ -5,7 +5,6 @@ export const DURATION_MULTIPLIER = 3;
 export const ANIMATION_BASE_VELOCITY = 0.002;
 export const EDGE_RESISTANCE = 0.34;
 export const EDGE_MAX_OVERSHOOT = 0.16;
-export const SLOW_SWIPE_THRESHOLD = 0.3;
 export const SPRING_VELOCITY_THRESHOLD = 0.45;
 export const SPRING_DISABLED_THRESHOLD = 3.0;
 export const MACOS_SPACE_SEPARATOR_WIDTH = 63;
@@ -21,7 +20,6 @@ export const FEEL_PRESETS = Object.freeze({
         sensitivity: 1.0,
         edgeResistance: 0.0,
         edgeMaxOvershoot: 0.0,
-        slowSwipeThreshold: 0.5,
         springVelocityThreshold: SPRING_DISABLED_THRESHOLD,
         macosTracking: false,
         trackingBoost: 1.0,
@@ -32,7 +30,6 @@ export const FEEL_PRESETS = Object.freeze({
         sensitivity: 1.0,
         edgeResistance: EDGE_RESISTANCE,
         edgeMaxOvershoot: EDGE_MAX_OVERSHOOT,
-        slowSwipeThreshold: SLOW_SWIPE_THRESHOLD,
         springVelocityThreshold: SPRING_VELOCITY_THRESHOLD,
         macosTracking: true,
         trackingBoost: TRACKING_BOOST,
@@ -43,7 +40,6 @@ export const FEEL_PRESETS = Object.freeze({
         sensitivity: 1.15,
         edgeResistance: 0.46,
         edgeMaxOvershoot: 0.2,
-        slowSwipeThreshold: 0.24,
         springVelocityThreshold: 0.32,
         macosTracking: true,
         trackingBoost: 3.0,
@@ -54,7 +50,6 @@ export const FEEL_PRESETS = Object.freeze({
         sensitivity: 0.85,
         edgeResistance: 0.24,
         edgeMaxOvershoot: 0.1,
-        slowSwipeThreshold: 0.4,
         springVelocityThreshold: 0.7,
         macosTracking: true,
         trackingBoost: 1.8,
@@ -163,54 +158,46 @@ export function edgeRubberBandProgress(rawProgress, nativeProgress, lower, upper
     return nativeProgress;
 }
 
-export function thresholdProgressForDrag({
-    points,
-    originProgress,
-    progress,
-    threshold = SLOW_SWIPE_THRESHOLD,
-}) {
-    if (!points.length)
-        return originProgress;
+export function interpolateSnapProgress(progress, sourcePoints, targetPoints) {
+    if (!Array.isArray(sourcePoints) || !Array.isArray(targetPoints))
+        return progress;
+    if (sourcePoints.length !== targetPoints.length || sourcePoints.length === 0)
+        return progress;
+    if (sourcePoints.length === 1)
+        return targetPoints[0];
 
-    threshold = clamp(threshold, 0, 1);
+    let lowerIndex = 0;
+    let upperIndex = 1;
+    let foundSegment = false;
 
-    const sortedPoints = [...points].sort((a, b) => a - b);
-    const originIndex = sortedPoints.reduce((closestIndex, point, index) => {
-        const currentDistance = Math.abs(point - originProgress);
-        const closestDistance = Math.abs(sortedPoints[closestIndex] - originProgress);
-        return currentDistance < closestDistance ? index : closestIndex;
-    }, 0);
-
-    if (progress === originProgress)
-        return sortedPoints[originIndex];
-
-    const direction = Math.sign(progress - originProgress);
-    let selected = sortedPoints[originIndex];
-    let previous = selected;
-
-    if (direction > 0) {
-        for (let index = originIndex + 1; index < sortedPoints.length; index++) {
-            const target = sortedPoints[index];
-            const boundary = previous + (target - previous) * threshold;
-            if (progress < boundary)
-                break;
-
-            selected = target;
-            previous = target;
-        }
-    } else {
-        for (let index = originIndex - 1; index >= 0; index--) {
-            const target = sortedPoints[index];
-            const boundary = previous - (previous - target) * threshold;
-            if (progress > boundary)
-                break;
-
-            selected = target;
-            previous = target;
+    for (let i = 0; i < sourcePoints.length - 1; i++) {
+        const lower = Math.min(sourcePoints[i], sourcePoints[i + 1]);
+        const upper = Math.max(sourcePoints[i], sourcePoints[i + 1]);
+        if (progress >= lower && progress <= upper) {
+            lowerIndex = i;
+            upperIndex = i + 1;
+            foundSegment = true;
+            break;
         }
     }
 
-    return selected;
+    if (!foundSegment) {
+        const firstDistance = Math.abs(progress - sourcePoints[0]);
+        const lastDistance = Math.abs(progress - sourcePoints[sourcePoints.length - 1]);
+        if (lastDistance < firstDistance) {
+            lowerIndex = sourcePoints.length - 2;
+            upperIndex = sourcePoints.length - 1;
+        }
+    }
+
+    const lower = sourcePoints[lowerIndex];
+    const upper = sourcePoints[upperIndex];
+    if (lower === upper)
+        return targetPoints[lowerIndex];
+
+    const t = (progress - lower) / (upper - lower);
+    return targetPoints[lowerIndex] +
+        (targetPoints[upperIndex] - targetPoints[lowerIndex]) * t;
 }
 
 export function nativeSwipeAnimationDuration({

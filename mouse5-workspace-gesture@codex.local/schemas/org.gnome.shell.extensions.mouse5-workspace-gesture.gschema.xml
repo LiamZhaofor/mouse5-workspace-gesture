@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
   <schema id="org.gnome.shell.extensions.mouse5-workspace-gesture" path="/org/gnome/shell/extensions/mouse5-workspace-gesture/">
+    <key name="enabled" type="b">
+      <default>true</default>
+      <summary>Enable Mouse5 gestures</summary>
+      <description>Enable or disable Mouse5 Overview and workspace gestures without disabling the GNOME Shell extension or stopping the daemon.</description>
+    </key>
     <key name="button-number" type="i">
       <range min="1" max="32"/>
       <default>9</default>
@@ -46,8 +51,8 @@
     <key name="slow-swipe-threshold" type="d">
       <range min="0.15" max="0.5"/>
       <default>0.3</default>
-      <summary>Slow swipe distance</summary>
-      <description>Fraction of the distance to the next workspace that a slow drag must travel before release switches workspace.</description>
+      <summary>Legacy slow swipe distance</summary>
+      <description>Kept for compatibility with older extension versions. Current releases use GNOME SwipeTracker's native velocity projection and snap-point selection instead of this manual threshold.</description>
     </key>
     <key name="macos-tracking" type="b">
       <default>true</default>

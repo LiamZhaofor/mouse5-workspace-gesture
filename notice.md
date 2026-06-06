@@ -23,7 +23,7 @@ Wayland 下普通进程不能可靠地全局捕获鼠标侧键，也不能直接
 
 daemon 负责从 `/dev/input/event*` 读取 Mouse5 和原始相对位移，避免鼠标到屏幕边缘后指针不动、手势也不动的问题。扩展通过 session D-Bus 接收 daemon 的命令，然后调用 GNOME Shell 内部的 workspace animation API。
 
-当前扩展 D-Bus API 版本是 `10`，验证命令：
+当前扩展 D-Bus API 版本是 `11`，验证命令：
 
 ```bash
 gdbus call --session \
@@ -35,12 +35,12 @@ gdbus call --session \
 期望输出：
 
 ```text
-('10',)
+('11',)
 ```
 
 ## 当前代码状态
 
-当前开发版已标记为 `0.1.10`，在 `0.1.9` 的 Mac Mouse Fix 几何比例基础上，增加更强的默认跟手增益。
+当前开发版已标记为 `0.1.11`，在 `0.1.10` 的 Mac Mouse Fix 几何比例和稳定性基础上，增加状态栏开关，方便游戏时临时关闭 Mouse5 手势。
 
 - daemon 设备发现不再只依赖 `/dev/input/by-id/*event-mouse`。
 - 新增 `/dev/input/by-path/*event-mouse` 和带相对 X/Y 轴的 `/dev/input/event*` fallback。
@@ -53,11 +53,14 @@ gdbus call --session \
 - 首尾边界判定支持正序/倒序 snap point，避免误判中间工作区边界。
 - 第一个/最后一个工作区外的边缘回弹改成更柔的 `EASE_OUT_SINE`，并拉长到更自然的 220-380ms 区间；默认 edge resistance 降到 `0.34`，最大 overshoot 降到 `0.16`，减少硬弹感。
 - 偏好页现在按 `Feel Profile`、`Motion`、`Edge Behavior`、`Advanced Fallback` 分组，并提供一键恢复 macOS-like 默认值。
-- 偏好页现在暴露 `Sensitivity`、`macOS tracking geometry`、`Tracking boost`、`Slow swipe distance`、`Edge resistance`、`Maximum edge overshoot`、`Fallback flick threshold`、`Allow long swipes`，并提供 `Custom`、`GNOME Native`、`macOS-like`、`Quick`、`Steady` 五个手感预设。
-- 慢速释放新增 `slow-swipe-threshold`：macOS-like 默认 `0.30`，慢拖达到约 30% 进度即可切换；高速短甩仍优先保留 GNOME `SwipeTracker._getEndProgress()` 的原生速度投影。
+- 偏好页现在暴露 `Sensitivity`、`macOS tracking geometry`、`Tracking boost`、`Edge resistance`、`Maximum edge overshoot`、`Fallback flick threshold`、`Allow long swipes`，并提供 `Custom`、`GNOME Native`、`macOS-like`、`Quick`、`Steady` 五个手感预设。
+- 顶栏现在新增 Mouse5 鼠标图标状态菜单，可直接开启/关闭 Mouse5 Overview/工作区手势；关闭后扩展仍保持 D-Bus 在线，但会忽略 daemon 的 `OpenOverview` 和 `BeginSwipe` 请求，适合打游戏时临时禁用。
+- 偏好页 `Daemon Input` 分组也同步提供 `Enable Mouse5 gestures` 开关，和顶栏菜单使用同一个持久 GSettings key：`enabled`。
+- 仍保留命令行游戏模式工具：`bin/mouse5-workspace-gesture-game-mode -- <game command>`，它会在游戏运行期间停掉 daemon，退出后恢复；Makefile 提供 `pause-daemon`、`resume-daemon`、`run-game`。
+- 慢速释放不再使用我们手写的 `slow-swipe-threshold` 覆盖 GNOME 判断；Mouse5 只负责把鼠标位移映射成连续 workspace progress，释放目标交给 `SwipeTracker._getEndProgress()` 的原生速度投影和吸附逻辑。
 - 拖动过程新增 `macos-tracking`：参考 Mac Mouse Fix 的 Spaces dock swipe 参数，横向比例为 `originOffsetForOneSpace / (screenWidth + 63)`，其中 `originOffsetForOneSpace = 1 + 1 / (workspaceCount - 1)`。这会让可见桌面在相同鼠标位移下滑得更远，尤其是 2-4 个工作区时更接近 macOS Spaces。
 - 拖动过程新增 `tracking-boost`：macOS-like 默认 `2.4`，Quick 默认 `3.0`，Steady 默认 `1.8`，并把总跟手倍率封顶到 `3.2x`。在当前 3840 宽屏、4 工作区环境下，macOS-like 总倍率约为 `3.15x`，大滑动会接近完整一屏。
-- 稳定性检查补齐倒序 snap point 兜底：`clampToRange()` 现在和 `outsideRange()` 一样支持 `lower > upper`，避免某些布局或 GNOME 内部进度方向变化时把拖动进度错误夹到单侧边界。
+- 稳定性检查补齐倒序 snap point 兜底：`clampToRange()`、`outsideRange()` 和多显示器进度插值都支持 `lower > upper`，避免某些布局或 GNOME 内部进度方向变化时把拖动进度错误夹到单侧边界或副屏跳段。
 - 如果 GNOME 私有 `SwipeTracker` 投影 API 变化，daemon 手动拖拽仍会保留，释放阶段回退到保守的最近工作区/相邻工作区吸附逻辑。
 - README 已补齐本地安装、release archive 安装、udev 持久权限、手感预设和内部 API fallback 的说明。
 - `OpenOverview` 切换现在使用 `Main.overview.visible || Main.overview.visibleTarget` 判断隐藏路径；daemon 在 Overview 中按下 Mouse5 时会忽略轻微移动，释放仍按 click 处理。
@@ -72,14 +75,14 @@ gdbus call --session \
 最近本机验证状态：
 
 - `make test` 通过。
-- `node --test tests/gestureMath.test.js` 通过，当前共 18 个数学/边界测试。
+- `node --test tests/gestureMath.test.js` 通过，当前共 19 个数学/边界测试。
 - `node --check mouse5-workspace-gesture@codex.local/extension.js` 通过。
 - `node --check mouse5-workspace-gesture@codex.local/prefs.js` 通过。
 - `python3 -m unittest discover -s tests -p '*_test.py'` 通过，覆盖 Overview 中轻微移动仍按 click、swipe 不可用时释放仍按 click、无提交位移的误拖拽回落为 click、有提交位移的真实拖拽正常结束、垂直移动仍忽略。
-- `make release` 通过，已生成 `dist/mouse5-workspace-gesture-0.1.10.shell-extension.zip` 和 `dist/mouse5-workspace-gesture-0.1.10.tar.gz`。
+- `make release` 通过，已生成 `dist/mouse5-workspace-gesture-0.1.11.shell-extension.zip` 和 `dist/mouse5-workspace-gesture-0.1.11.tar.gz`。
 - 扩展状态为 `ACTIVE`。
-- 磁盘代码和当前 GNOME Shell 运行时 D-Bus `Ping` 版本都是 `('10',)`。
-- 当前会话继续保留用户喜欢的 Custom 手感：`gesture-preset='custom'`、`sensitivity=2.4`、`macos-tracking=true`、`tracking-boost=1.0`、`slow-swipe-threshold=0.30`、`edge-resistance=0.34`、`edge-max-overshoot=0.16`、`spring-velocity-threshold=0.45`、`allow-long-swipes=false`。
+- 磁盘代码 D-Bus `Ping` 版本是 `('11',)`；如果当前 GNOME Shell 运行时仍返回 `('10',)`，说明 Shell 仍在使用旧扩展/schema 缓存，需要注销重登后才会加载状态栏开关。
+- 当前会话继续保留用户喜欢的 Custom 手感：`gesture-preset='custom'`、`sensitivity=2.4`、`macos-tracking=true`、`tracking-boost=1.0`、`edge-resistance=0.34`、`edge-max-overshoot=0.16`、`spring-velocity-threshold=0.45`、`allow-long-swipes=false`。
 - D-Bus 零位移 smoke test：`BeginSwipe` 返回 `(true,)`，`UpdateSwipe 0.0` 和 `EndSwipe 0.0` 正常返回。
 - 用户服务 `mouse5-workspace-gesture.service` 为 `active`。
 - 用户服务已从旧的 `default.target.wants` 移到 `graphical-session.target.wants`，当前服务 ExecStart 不带 `--verbose`。
@@ -87,7 +90,7 @@ gdbus call --session \
 - 最近 5 分钟按本扩展关键词过滤 journal，没有 `mouse5-workspace-gesture@codex`、D-Bus API、settings fallback 或 Mouse5 手势相关错误；GNOME Shell 日志中仍有大量 dash-to-dock/blur-my-shell 噪音，与本扩展无关。
 - 当前 Fedora 44 测试机器上的 Rapoo 鼠标服务绑定为 `/dev/input/by-id/usb-Rapoo_Rapoo_Gaming_Device_2507-54L-event-mouse`，daemon 实际监听 `/dev/input/event4: Rapoo Rapoo Gaming Device`。
 - `/etc/udev/rules.d/70-mouse5-workspace-gesture.rules` 已安装并重新触发 udev；当前会话仍可保留已有 ACL，重插或重新登录后由 `uaccess` 规则接管。
-- 安装目录 `/home/zjs/.local/share/gnome-shell/extensions/mouse5-workspace-gesture@codex.local/metadata.json` 已是 `version-name: 0.1.10`；`gnome-extensions info` 可能仍显示旧 metadata 版本，这是 GNOME Shell 运行时缓存，注销重登后会刷新。
+- 安装目录 `/home/zjs/.local/share/gnome-shell/extensions/mouse5-workspace-gesture@codex.local/metadata.json` 已是 `version-name: 0.1.11`；`gnome-extensions info` 可能仍显示旧 metadata 版本，这是 GNOME Shell 运行时缓存，注销重登后会刷新。
 
 ## 关键命令
 
@@ -113,6 +116,14 @@ rtk make grant-device-access
 rtk gnome-extensions info mouse5-workspace-gesture@codex.local
 rtk systemctl --user status mouse5-workspace-gesture.service --no-pager
 rtk ./bin/mouse5-workspace-gesture-daemon --list-devices
+```
+
+游戏时临时关闭：
+
+```bash
+rtk make pause-daemon
+rtk make resume-daemon
+rtk ./bin/mouse5-workspace-gesture-game-mode -- <game command>
 ```
 
 手动给当前鼠标 event 设备授权：
@@ -199,10 +210,11 @@ rtk make install-daemon-service EVDEV_CODE=<code>
 - `Sensitivity`: 只改变 Shell 动画收到的横向位移倍率。
 - `macOS tracking geometry`: 按 Mac Mouse Fix 的 Spaces 参数放大拖动中的可见桌面位移。GNOME Native 预设会关闭它，macOS-like/Quick/Steady 默认开启。
 - `Tracking boost`: 在几何比例之后继续放大跟手距离。默认 `2.4`，如果仍觉得整屏鼠标位移推不满一屏桌面，可在偏好页继续调高到 `3.0` 或 `3.5`。
-- `Slow swipe distance`: 慢速拖拽松手时的切换距离，默认 `0.30` 表示大约拖到 30% 就吸附到相邻工作区；数值越低越省距离。
 - `Edge resistance` 和 `Maximum edge overshoot`: 控制边缘阻尼和拉伸范围。
 - `Fallback flick threshold`: 只在 GNOME 原生释放投影不可用时使用，数值越低 fallback 越容易按快甩切到相邻工作区。
 - `Allow long swipes`: 允许一次拖动跨越多个工作区。
+
+慢速松手的切换目标现在不再单独暴露百分比阈值，而是交给 GNOME `SwipeTracker` 原生投影决定；如果慢拖仍觉得距离偏长，优先调 `Sensitivity`、`macOS tracking geometry` 和 `Tracking boost`。
 
 如果在笔记本上触感不合适，优先调：
 
@@ -224,4 +236,4 @@ rtk make install-daemon-service MOTION_SCALE=0.55
 
 - 做一轮真实鼠标录屏对比：macOS Spaces、GNOME 触摸板三指滑动、Mouse5 当前实现，然后按释放时长和边缘回弹幅度继续微调默认 `macOS-like` 预设。
 - 如果要新增设置项，继续保持 `_settingValue()` 防守式读取，避免再次出现 schema/JS 热更新错配。
-- 下一次正式发布可以基于 `0.1.10`，内容是偏好页手感调参、macOS tracking geometry、Tracking boost、慢速滑动距离、预设、API fallback、release 文档、macOS-like 默认动画、Overview 点按退回桌面的稳定性修复、边缘限定的柔和回弹，以及偏好页分组/恢复默认值。
+- 下一次正式发布可以基于 `0.1.11`，内容是状态栏开关/游戏临时禁用、偏好页手感调参、macOS tracking geometry、Tracking boost、慢速滑动距离、预设、API fallback、release 文档、macOS-like 默认动画、Overview 点按退回桌面的稳定性修复、边缘限定的柔和回弹，以及偏好页分组/恢复默认值。

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SERVICE_NAME="${MOUSE5_WORKSPACE_GESTURE_SERVICE:-mouse5-workspace-gesture.service}"
+RESTORE=1
+
+usage() {
+    cat <<EOF
+Usage: $0 [--no-restore] -- <game command> [args...]
+
+Stops ${SERVICE_NAME}, runs the game command, then restores the service if it
+was active before launch.
+EOF
+}
+
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+    usage
+    exit 0
+fi
+
+if [[ "${1:-}" == "--no-restore" ]]; then
+    RESTORE=0
+    shift
+fi
+
+if [[ "${1:-}" == "--" ]]; then
+    shift
+fi
+
+if [[ "$#" -eq 0 ]]; then
+    usage >&2
+    exit 64
+fi
+
+WAS_ACTIVE=0
+if systemctl --user is-active --quiet "${SERVICE_NAME}"; then
+    WAS_ACTIVE=1
+fi
+
+cleanup() {
+    local status=$?
+    trap - EXIT INT TERM HUP
+
+    if [[ "${RESTORE}" -eq 1 && "${WAS_ACTIVE}" -eq 1 ]]; then
+        systemctl --user start "${SERVICE_NAME}" || true
+    fi
+
+    exit "${status}"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+systemctl --user stop "${SERVICE_NAME}"
+"$@"

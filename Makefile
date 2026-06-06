@@ -1,5 +1,5 @@
 UUID := mouse5-workspace-gesture@codex.local
-VERSION := 0.1.10
+VERSION := 0.1.11
 EXTENSION_DIR := $(UUID)
 SCHEMA_FILE := org.gnome.shell.extensions.mouse5-workspace-gesture.gschema.xml
 SCHEMA_DIR := $(EXTENSION_DIR)/schemas
@@ -25,7 +25,7 @@ UDEV_RULE_NAME := 70-mouse5-workspace-gesture.rules
 UDEV_RULE_SOURCE := udev/$(UDEV_RULE_NAME)
 UDEV_RULE_DEST := /etc/udev/rules.d/$(UDEV_RULE_NAME)
 
-.PHONY: test check-schema check-gjs check-daemon pack release install-local grant-device-access install-udev-rule uninstall-udev-rule run-daemon install-daemon-service uninstall-daemon-service daemon-status clean
+.PHONY: test check-schema check-gjs check-daemon check-game-mode pack release install-local grant-device-access install-udev-rule uninstall-udev-rule run-daemon pause-daemon resume-daemon run-game install-daemon-service uninstall-daemon-service daemon-status clean
 
 test: check-schema check-gjs check-daemon
 	npm test
@@ -36,9 +36,12 @@ check-schema:
 check-gjs:
 	GI_TYPELIB_PATH=$(TYPELIB_PATH) LD_LIBRARY_PATH=$(LIB_PATH) gjs -m $(EXTENSION_DIR)/lib/gestureMath.js
 
-check-daemon:
+check-daemon: check-game-mode
 	python3 -m py_compile bin/mouse5-workspace-gesture-daemon
 	python3 -m unittest discover -s tests -p '*_test.py'
+
+check-game-mode:
+	bash -n bin/mouse5-workspace-gesture-game-mode
 
 pack: check-schema
 	mkdir -p $(DIST)
@@ -74,6 +77,19 @@ uninstall-udev-rule:
 
 run-daemon:
 	./bin/mouse5-workspace-gesture-daemon $(DEVICE_ARGS) --evdev-code $(EVDEV_CODE) --motion-scale $(MOTION_SCALE) --verbose
+
+pause-daemon:
+	systemctl --user stop $(SERVICE_NAME)
+
+resume-daemon:
+	systemctl --user start $(SERVICE_NAME)
+
+run-game:
+	@if [ -z "$(strip $(GAME))" ]; then \
+		echo "Usage: make run-game GAME='steam -applaunch 123456'"; \
+		exit 2; \
+	fi
+	./bin/mouse5-workspace-gesture-game-mode -- $(GAME)
 
 install-daemon-service:
 	mkdir -p "$(dir $(SERVICE_DEST))"

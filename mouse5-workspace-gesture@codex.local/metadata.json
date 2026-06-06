@@ -6,7 +6,7 @@
     "50"
   ],
   "settings-schema": "org.gnome.shell.extensions.mouse5-workspace-gesture",
-  "version": 11,
-  "version-name": "0.1.10",
+  "version": 12,
+  "version-name": "0.1.11",
   "url": "https://github.com/LiamZhaofor/mouse5-workspace-gesture"
 }

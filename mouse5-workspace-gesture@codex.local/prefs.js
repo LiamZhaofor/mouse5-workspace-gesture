@@ -93,8 +93,6 @@ function applyPreset(settings, presetName) {
         settings.set_double('edge-resistance', preset.edgeResistance);
     if (Number.isFinite(preset.edgeMaxOvershoot))
         settings.set_double('edge-max-overshoot', preset.edgeMaxOvershoot);
-    if (Number.isFinite(preset.slowSwipeThreshold))
-        settings.set_double('slow-swipe-threshold', preset.slowSwipeThreshold);
     if (Number.isFinite(preset.springVelocityThreshold))
         settings.set_double('spring-velocity-threshold', preset.springVelocityThreshold);
     if (typeof preset.macosTracking === 'boolean')
@@ -167,6 +165,14 @@ export default class Mouse5WorkspaceGesturePreferences extends ExtensionPreferen
             description: 'Input capture is handled by the evdev daemon, not live extension settings.',
         });
         page.add(daemonGroup);
+
+        addSwitchRow(
+            daemonGroup,
+            settings,
+            'enabled',
+            'Enable Mouse5 gestures',
+            'Turn this off while gaming to ignore Mouse5 Overview and workspace gestures.');
+
         daemonGroup.add(new Adw.ActionRow({
             title: 'Service-owned button settings',
             subtitle: 'Mouse button code, drag threshold, click behavior, and motion scale are configured when installing or restarting the daemon service.',
@@ -223,17 +229,6 @@ export default class Mouse5WorkspaceGesturePreferences extends ExtensionPreferen
             'allow-long-swipes',
             'Allow long swipes',
             'Allow one drag to cross more than one workspace.',
-            {onUserChange: markCustomPreset});
-
-        addDoubleSpinRow(
-            motionGroup,
-            settings,
-            'slow-swipe-threshold',
-            'Slow swipe distance',
-            'How far a slow drag must travel before switching. Lower values need less distance.',
-            0.15,
-            0.5,
-            0.01,
             {onUserChange: markCustomPreset});
 
         addSwitchRow(
