@@ -25,13 +25,40 @@ function Get-MSBuild {
     throw "MSBuild.exe was not found. Install Visual Studio Build Tools C++ workload and WDK integration."
 }
 
+function Get-DriverMSBuild {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $instances = & $vswhere -all -products * -requires Microsoft.Component.MSBuild -format json | ConvertFrom-Json
+        foreach ($instance in $instances) {
+            $installPath = $instance.installationPath
+            $vcRoot = Join-Path $installPath "MSBuild\Microsoft\VC"
+            $toolset = Get-ChildItem -Path $vcRoot -Recurse -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match "PlatformToolsets\\WindowsKernelModeDriver10\.0$" } |
+                Select-Object -First 1
+            if ($toolset) {
+                $msbuild = Join-Path $installPath "MSBuild\Current\Bin\MSBuild.exe"
+                if (Test-Path $msbuild) {
+                    return $msbuild
+                }
+            }
+        }
+    }
+
+    $vs2022 = "C:\BuildTools\MSBuild\Current\Bin\MSBuild.exe"
+    if (Test-Path $vs2022) {
+        return $vs2022
+    }
+
+    return Get-MSBuild
+}
+
 switch ($Task) {
     "test" { cargo test --workspace }
     "build" { cargo build -p mouse5-win-agent }
     "run" { cargo run -p mouse5-win-agent }
     "check" { cargo check --workspace }
     "driver-build" {
-        $msbuild = Get-MSBuild
+        $msbuild = Get-DriverMSBuild
         & $msbuild "$repo\driver\vhf-touchpad\mouse5-vhf-touchpad.vcxproj" /p:Configuration=Debug /p:Platform=x64
         if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
