@@ -1,0 +1,10 @@
+/windows/target
+/windows/installer/output
+/windows/installer/build
+/windows/*.user
+/windows/*.suo
+/.vs
+/*.log
+/*.pdb
+*.tmp
+*.swp

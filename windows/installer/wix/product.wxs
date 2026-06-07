@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Mouse5 Workspace Gesture"
+    Manufacturer="Mouse5 Workspace Gesture"
+    Version="0.1.0.0"
+    UpgradeCode="{6DFE2E58-0D6C-4E2E-B401-C225334DB9D2}">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Mouse5 Workspace Gesture is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Feature Id="Main" Title="Mouse5 Workspace Gesture" Level="1">
+      <ComponentGroupRef Id="AppComponents" />
+    </Feature>
+
+    <StandardDirectory Id="ProgramFilesFolder">
+      <Directory Id="INSTALLFOLDER" Name="Mouse5 Workspace Gesture" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="AppComponents" Directory="INSTALLFOLDER">
+      <Component Id="AgentExe">
+        <File Source="$(var.SourceDir)\mouse5-win-agent.exe" />
+      </Component>
+      <Component Id="DriverPackage">
+        <File Source="$(var.SourceDir)\driver\mouse5-vhf-touchpad.inf" />
+        <File Source="$(var.SourceDir)\driver\mouse5-vhf-touchpad.sys" />
+        <File Source="$(var.SourceDir)\driver\mouse5-vhf-touchpad.cat" />
+      </Component>
+    </ComponentGroup>
+  </Package>
+</Wix>

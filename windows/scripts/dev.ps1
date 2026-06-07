@@ -1,0 +1,45 @@
+param(
+    [ValidateSet("test", "build", "run", "check", "driver-build", "driver-status", "driver-reset", "driver-swipe-left", "driver-swipe-right", "driver-swipe-both")]
+    [string]$Task = "check"
+)
+
+$ErrorActionPreference = "Stop"
+$repo = Split-Path -Parent $PSScriptRoot
+$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+Set-Location $repo
+
+function Get-MSBuild {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $found = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+        if ($found) {
+            return $found
+        }
+    }
+
+    $fallback = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\MSBuild.exe"
+    if (Test-Path $fallback) {
+        return $fallback
+    }
+
+    throw "MSBuild.exe was not found. Install Visual Studio Build Tools C++ workload and WDK integration."
+}
+
+switch ($Task) {
+    "test" { cargo test --workspace }
+    "build" { cargo build -p mouse5-win-agent }
+    "run" { cargo run -p mouse5-win-agent }
+    "check" { cargo check --workspace }
+    "driver-build" {
+        $msbuild = Get-MSBuild
+        & $msbuild "$repo\driver\vhf-touchpad\mouse5-vhf-touchpad.vcxproj" /p:Configuration=Debug /p:Platform=x64
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+    }
+    "driver-status" { cargo run -p mouse5-win-driver-smoke -- status }
+    "driver-reset" { cargo run -p mouse5-win-driver-smoke -- reset }
+    "driver-swipe-left" { cargo run -p mouse5-win-driver-smoke -- swipe-left }
+    "driver-swipe-right" { cargo run -p mouse5-win-driver-smoke -- swipe-right }
+    "driver-swipe-both" { cargo run -p mouse5-win-driver-smoke -- swipe-both }
+}

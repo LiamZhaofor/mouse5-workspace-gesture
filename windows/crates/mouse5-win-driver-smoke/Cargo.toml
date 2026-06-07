@@ -1,0 +1,10 @@
+[package]
+name = "mouse5-win-driver-smoke"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+mouse5-win-core = { path = "../mouse5-win-core" }
+mouse5-win-driver-client = { path = "../mouse5-win-driver-client" }

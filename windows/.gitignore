@@ -1,0 +1,11 @@
+/target/
+*.pdb
+*.user
+*.suo
+*.VC.db
+*.opendb
+installer/output/
+driver/vhf-touchpad/x64/
+driver/vhf-touchpad/Debug/
+driver/vhf-touchpad/Release/
+
