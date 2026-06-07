@@ -11,6 +11,8 @@ const CONTACT_Y_OFFSETS: [i32; 4] = [-1_200, -400, 400, 1_200];
 const DEFAULT_STEPS: u32 = 36;
 const DEFAULT_DELAY_MS: u64 = 8;
 const DEFAULT_DISTANCE: i32 = 5_200;
+const RAW_TO_TOUCH_SCALE: i32 = 12;
+const DEFAULT_RAW_DISTANCE: i32 = 430;
 
 fn main() -> Result<()> {
     let command = std::env::args()
@@ -27,6 +29,8 @@ fn main() -> Result<()> {
         }
         "swipe-left" => run_swipe(&open_driver()?, -DEFAULT_DISTANCE),
         "swipe-right" => run_swipe(&open_driver()?, DEFAULT_DISTANCE),
+        "agent-left" => run_swipe(&open_driver()?, -raw_dx_to_touch_dx(DEFAULT_RAW_DISTANCE)),
+        "agent-right" => run_swipe(&open_driver()?, raw_dx_to_touch_dx(DEFAULT_RAW_DISTANCE)),
         "swipe-both" => {
             let client = open_driver()?;
             run_swipe(&client, -DEFAULT_DISTANCE)?;
@@ -112,6 +116,10 @@ fn clamp_touch_coord(value: i32) -> u16 {
     value.clamp(0, 32_767) as u16
 }
 
+fn raw_dx_to_touch_dx(raw_dx: i32) -> i32 {
+    raw_dx.saturating_mul(RAW_TO_TOUCH_SCALE)
+}
+
 fn format_status(status: &DriverStatus) -> String {
     format!(
         "version={}, vhf_ready={}, touchpad_enumerated={}, last_error=0x{:08x}, ready={}",
@@ -131,6 +139,8 @@ fn print_help() {
     println!("  reset        submit IOCTL_MOUSE5_RESET_CONTACTS");
     println!("  swipe-left   submit a synthetic four-finger left swipe");
     println!("  swipe-right  submit a synthetic four-finger right swipe");
+    println!("  agent-left   submit a left swipe using agent raw-dx scaling");
+    println!("  agent-right  submit a right swipe using agent raw-dx scaling");
     println!("  swipe-both   submit left, then right");
 }
 
@@ -151,5 +161,10 @@ mod tests {
         assert_eq!(frame.contacts.len(), 4);
         assert!(frame.contacts.iter().all(|contact| contact.tip));
         assert_eq!(frame.contacts[0].timestamp, 7);
+    }
+
+    #[test]
+    fn agent_scale_matches_default_swipe_distance() {
+        assert_eq!(raw_dx_to_touch_dx(DEFAULT_RAW_DISTANCE), 5_160);
     }
 }

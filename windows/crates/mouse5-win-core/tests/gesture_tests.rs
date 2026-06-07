@@ -32,6 +32,8 @@ fn horizontal_motion_enters_drag_and_commits_direction() {
         begin,
         GestureOutcome::BeginDrag {
             direction_hint: Direction::Left,
+            dx: 350,
+            dy: 2,
             ..
         }
     ));

@@ -137,10 +137,13 @@ impl AgentWorker {
             }
             GestureOutcome::BeginDrag {
                 direction_hint,
-                progress: _,
+                progress,
+                dx,
+                dy,
             } => {
                 self.task_view_open_guess = false;
                 self.providers.begin(direction_hint);
+                self.providers.update(progress, dx, dy);
                 self.refresh_provider_diagnostics();
                 log_provider_state(self.providers.active_name(), self.providers.last_error());
             }

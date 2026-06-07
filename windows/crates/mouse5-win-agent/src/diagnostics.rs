@@ -117,10 +117,14 @@ impl DiagnosticsHandle {
                 GestureOutcome::BeginDrag {
                     progress,
                     direction_hint,
+                    dx,
+                    dy,
                 } => format!(
-                    "begin drag {} progress {:.3}",
+                    "begin drag {} progress {:.3}, dx {}, dy {}",
                     direction_text(*direction_hint),
-                    progress
+                    progress,
+                    dx,
+                    dy
                 ),
                 GestureOutcome::UpdateDrag { progress, dx, dy } => {
                     format!("drag update progress {:.3}, dx {}, dy {}", progress, dx, dy)

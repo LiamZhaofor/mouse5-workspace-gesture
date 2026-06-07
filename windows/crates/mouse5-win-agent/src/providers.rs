@@ -7,6 +7,14 @@ use mouse5_win_driver_client::TouchpadDriverClient;
 
 use crate::send_input;
 
+const TOUCH_ORIGIN_X: i32 = 16_000;
+const TOUCH_ORIGIN_Y: i32 = 16_000;
+const TOUCH_Y_OFFSETS: [i32; 4] = [-1_200, -400, 400, 1_200];
+const RAW_TO_TOUCH_SCALE: i32 = 12;
+const MAX_TOUCH_DELTA: i32 = 14_000;
+const NATIVE_PROVIDER_NAME: &str = "native_touchpad";
+const SHORTCUT_PROVIDER_NAME: &str = "shortcut";
+
 pub struct ProviderChain {
     native: NativeTouchpadProvider,
     shortcut: ShortcutProvider,
@@ -126,9 +134,8 @@ enum ActiveProvider {
 
 pub struct NativeTouchpadProvider {
     client: Option<TouchpadDriverClient>,
-    origin_x: u16,
-    origin_y: u16,
-    last_dx: i32,
+    last_touch_dx: i32,
+    frame_timestamp: u32,
 }
 
 impl NativeTouchpadProvider {
@@ -136,9 +143,8 @@ impl NativeTouchpadProvider {
         let client = TouchpadDriverClient::open_default().ok();
         Self {
             client,
-            origin_x: 16_000,
-            origin_y: 16_000,
-            last_dx: 0,
+            last_touch_dx: 0,
+            frame_timestamp: 0,
         }
     }
 
@@ -156,42 +162,78 @@ impl NativeTouchpadProvider {
         self.client
             .as_ref()
             .ok_or_else(|| DragProviderError::Unavailable {
-                provider: self.name(),
+                provider: NATIVE_PROVIDER_NAME,
                 reason: "driver device not open".to_owned(),
             })
     }
 
-    fn send_contacts(&mut self, dx: i32, tip: bool) -> Result<(), DragProviderError> {
-        self.last_dx = dx;
-        let origin_x = self.origin_x;
-        let origin_y = self.origin_y;
-        let x = clamp_touch_coord(origin_x as i32 + dx);
-        let offsets = [-1_200, -400, 400, 1_200];
-        let contacts = offsets
-            .into_iter()
-            .enumerate()
-            .map(|(idx, offset)| Contact {
-                id: idx as u8,
-                tip,
-                confidence: true,
-                x,
-                y: clamp_touch_coord(origin_y as i32 + offset),
-                timestamp: 0,
-            })
-            .collect();
-        let frame = ContactFrame::with_contacts(contacts);
-        self.ensure_client()?
-            .submit_frame(&frame)
-            .map_err(|error| DragProviderError::Failed {
-                provider: self.name(),
+    fn begin_drag(&mut self) -> Result<(), DragProviderError> {
+        self.frame_timestamp = 0;
+        self.last_touch_dx = 0;
+
+        {
+            let client = self.ensure_client()?;
+            let status = client
+                .get_status()
+                .map_err(|error| DragProviderError::Unavailable {
+                    provider: NATIVE_PROVIDER_NAME,
+                    reason: error.to_string(),
+                })?;
+            if !status.ready() {
+                return Err(DragProviderError::Unavailable {
+                    provider: NATIVE_PROVIDER_NAME,
+                    reason: format!(
+                        "version={}, vhf_ready={}, touchpad_enumerated={}, last_error=0x{:08x}",
+                        status.version,
+                        status.vhf_ready,
+                        status.touchpad_enumerated,
+                        status.last_error
+                    ),
+                });
+            }
+            client
+                .reset_contacts()
+                .map_err(|error| DragProviderError::Failed {
+                    provider: NATIVE_PROVIDER_NAME,
+                    reason: error.to_string(),
+                })?;
+        }
+
+        self.send_touch_delta(0, true)
+    }
+
+    fn update_drag(&mut self, raw_dx: i32) -> Result<(), DragProviderError> {
+        self.send_touch_delta(raw_dx_to_touch_dx(raw_dx), true)
+    }
+
+    fn end_drag(&mut self) -> Result<(), DragProviderError> {
+        let result = self.send_touch_delta(self.last_touch_dx, false);
+        let _ = self.reset();
+        self.last_touch_dx = 0;
+        result
+    }
+
+    fn send_touch_delta(
+        &mut self,
+        touch_dx: i32,
+        tip: bool,
+    ) -> Result<(), DragProviderError> {
+        self.last_touch_dx = touch_dx;
+        self.frame_timestamp = self.frame_timestamp.saturating_add(1);
+        let frame = contact_frame(touch_dx, tip, self.frame_timestamp);
+        self.ensure_client()?.submit_frame(&frame).map_err(|error| {
+            self.client = None;
+            DragProviderError::Failed {
+                provider: NATIVE_PROVIDER_NAME,
                 reason: error.to_string(),
-            })
+            }
+        })
     }
 }
 
 impl DragProvider for NativeTouchpadProvider {
     fn name(&self) -> &'static str {
-        "native_touchpad"
+        NATIVE_PROVIDER_NAME
     }
 
     fn health(&self) -> DragProviderHealth {
@@ -210,13 +252,9 @@ impl DragProvider for NativeTouchpadProvider {
 
     fn handle(&mut self, event: ProviderEvent) -> Result<(), DragProviderError> {
         match event {
-            ProviderEvent::Begin { .. } => self.send_contacts(0, true),
-            ProviderEvent::Update { dx, .. } => self.send_contacts(dx * 12, true),
-            ProviderEvent::Commit(_) | ProviderEvent::Cancel(_) => {
-                let result = self.send_contacts(self.last_dx * 12, false);
-                let _ = self.reset();
-                result
-            }
+            ProviderEvent::Begin { .. } => self.begin_drag(),
+            ProviderEvent::Update { dx, .. } => self.update_drag(dx),
+            ProviderEvent::Commit(_) | ProviderEvent::Cancel(_) => self.end_drag(),
         }
     }
 }
@@ -225,7 +263,7 @@ pub struct ShortcutProvider;
 
 impl DragProvider for ShortcutProvider {
     fn name(&self) -> &'static str {
-        "shortcut"
+        SHORTCUT_PROVIDER_NAME
     }
 
     fn health(&self) -> DragProviderHealth {
@@ -247,6 +285,29 @@ fn clamp_touch_coord(value: i32) -> u16 {
     value.clamp(0, 32_767) as u16
 }
 
+fn raw_dx_to_touch_dx(raw_dx: i32) -> i32 {
+    raw_dx
+        .saturating_mul(RAW_TO_TOUCH_SCALE)
+        .clamp(-MAX_TOUCH_DELTA, MAX_TOUCH_DELTA)
+}
+
+fn contact_frame(touch_dx: i32, tip: bool, timestamp: u32) -> ContactFrame {
+    let x = clamp_touch_coord(TOUCH_ORIGIN_X + touch_dx);
+    let contacts = TOUCH_Y_OFFSETS
+        .into_iter()
+        .enumerate()
+        .map(|(idx, offset)| Contact {
+            id: idx as u8,
+            tip,
+            confidence: true,
+            x,
+            y: clamp_touch_coord(TOUCH_ORIGIN_Y + offset),
+            timestamp,
+        })
+        .collect();
+    ContactFrame::with_contacts(contacts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +317,26 @@ mod tests {
         assert_eq!(clamp_touch_coord(-1), 0);
         assert_eq!(clamp_touch_coord(10), 10);
         assert_eq!(clamp_touch_coord(40_000), 32_767);
+    }
+
+    #[test]
+    fn raw_delta_maps_to_bounded_touchpad_delta() {
+        assert_eq!(raw_dx_to_touch_dx(0), 0);
+        assert_eq!(raw_dx_to_touch_dx(100), 1_200);
+        assert_eq!(raw_dx_to_touch_dx(-100), -1_200);
+        assert_eq!(raw_dx_to_touch_dx(10_000), MAX_TOUCH_DELTA);
+        assert_eq!(raw_dx_to_touch_dx(-10_000), -MAX_TOUCH_DELTA);
+    }
+
+    #[test]
+    fn touchpad_frame_uses_four_stable_contacts() {
+        let frame = contact_frame(1_200, true, 9);
+        assert_eq!(frame.contacts.len(), 4);
+        assert!(frame.contacts.iter().all(|contact| contact.tip));
+        assert!(frame.contacts.iter().all(|contact| contact.confidence));
+        assert!(frame.contacts.iter().all(|contact| contact.x == 17_200));
+        assert_eq!(frame.contacts[0].id, 0);
+        assert_eq!(frame.contacts[3].id, 3);
+        assert_eq!(frame.contacts[0].timestamp, 9);
     }
 }

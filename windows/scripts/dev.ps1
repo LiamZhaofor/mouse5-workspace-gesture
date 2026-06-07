@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("test", "build", "run", "check", "driver-build", "driver-install", "driver-status", "driver-reset", "driver-swipe-left", "driver-swipe-right", "driver-swipe-both")]
+    [ValidateSet("test", "build", "run", "check", "driver-build", "driver-install", "driver-status", "driver-reset", "driver-swipe-left", "driver-swipe-right", "driver-swipe-both", "driver-agent-left", "driver-agent-right")]
     [string]$Task = "check"
 )
 
@@ -75,4 +75,6 @@ switch ($Task) {
     "driver-swipe-left" { cargo run -p mouse5-win-driver-smoke -- swipe-left }
     "driver-swipe-right" { cargo run -p mouse5-win-driver-smoke -- swipe-right }
     "driver-swipe-both" { cargo run -p mouse5-win-driver-smoke -- swipe-both }
+    "driver-agent-left" { cargo run -p mouse5-win-driver-smoke -- agent-left }
+    "driver-agent-right" { cargo run -p mouse5-win-driver-smoke -- agent-right }
 }

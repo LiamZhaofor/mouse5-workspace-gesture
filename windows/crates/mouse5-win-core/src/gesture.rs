@@ -47,6 +47,8 @@ pub enum GestureOutcome {
     BeginDrag {
         progress: f32,
         direction_hint: Direction,
+        dx: i32,
+        dy: i32,
     },
     UpdateDrag {
         progress: f32,
@@ -184,10 +186,12 @@ impl GestureStateMachine {
                 }
 
                 if abs_dx >= self.config.input.drag_threshold && abs_dx > abs_dy {
+                    let total_dx = pressed.total_dx;
+                    let total_dy = pressed.total_dy;
                     let dragging = DraggingState {
                         started_at_ms: pressed.started_at_ms,
-                        total_dx: pressed.total_dx,
-                        total_dy: pressed.total_dy,
+                        total_dx,
+                        total_dy,
                         samples: pressed.samples.clone(),
                     };
                     let progress = drag_progress(dragging.total_dx, &self.config.gesture);
@@ -196,6 +200,8 @@ impl GestureStateMachine {
                     return GestureOutcome::BeginDrag {
                         progress,
                         direction_hint,
+                        dx: total_dx,
+                        dy: total_dy,
                     };
                 }
 
@@ -359,6 +365,8 @@ mod tests {
             GestureOutcome::BeginDrag {
                 progress: -0.022,
                 direction_hint: Direction::Right,
+                dx: -20,
+                dy: 2,
             }
         );
     }
