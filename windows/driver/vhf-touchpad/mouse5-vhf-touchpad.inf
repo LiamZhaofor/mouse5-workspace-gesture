@@ -20,8 +20,20 @@ PnpLockdown=1
 [Mouse5_Install.NT]
 CopyFiles=Drivers_Dir
 
+[Mouse5_Install.NT.HW]
+AddReg=Mouse5_Install.NT.AddReg
+
+[Mouse5_Install.NT.AddReg]
+HKR,,"LowerFilters",0x00010000,"vhf"
+
 [Drivers_Dir]
 mouse5-vhf-touchpad.sys
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+mouse5-vhf-touchpad.sys=1
 
 [DestinationDirs]
 Drivers_Dir=12
@@ -40,4 +52,4 @@ ServiceBinary=%12%\mouse5-vhf-touchpad.sys
 ManufacturerName="LiamZhaofor"
 DeviceName="Mouse5 Virtual Precision Touchpad"
 ServiceName="Mouse5 Virtual Touchpad"
-
+DiskName="Mouse5 Virtual Touchpad Install Disk"

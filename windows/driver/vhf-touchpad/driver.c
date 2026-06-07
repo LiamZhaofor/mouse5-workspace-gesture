@@ -171,9 +171,17 @@ NTSTATUS Mouse5EvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT Devic
     WDF_IO_QUEUE_CONFIG queueConfig;
     UNICODE_STRING ntName;
     UNICODE_STRING dosName;
+    DECLARE_CONST_UNICODE_STRING(
+        deviceSddl,
+        L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;WD)");
 
     RtlInitUnicodeString(&ntName, MOUSE5_NT_DEVICE_NAME);
     status = WdfDeviceInitAssignName(DeviceInit, &ntName);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    status = WdfDeviceInitAssignSDDLString(DeviceInit, &deviceSddl);
     if (!NT_SUCCESS(status)) {
         return status;
     }
@@ -216,6 +224,9 @@ VOID Mouse5EvtIoDeviceControl(
     _In_ size_t InputBufferLength,
     _In_ ULONG IoControlCode)
 {
+    UNREFERENCED_PARAMETER(OutputBufferLength);
+    UNREFERENCED_PARAMETER(InputBufferLength);
+
     WDFDEVICE device = WdfIoQueueGetDevice(Queue);
     PDEVICE_CONTEXT context = Mouse5GetDeviceContext(device);
     NTSTATUS status = STATUS_SUCCESS;
@@ -285,7 +296,7 @@ static NTSTATUS Mouse5CreateVhf(_In_ WDFDEVICE Device)
 static NTSTATUS Mouse5SubmitContactFrame(_Inout_ PDEVICE_CONTEXT Context, _In_ const MOUSE5_CONTACT_FRAME* Frame)
 {
     if (Frame->Count > MOUSE5_MAX_CONTACTS) {
-        Context->LastErrorCode = STATUS_INVALID_PARAMETER;
+        Context->LastErrorCode = (ULONG)STATUS_INVALID_PARAMETER;
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -317,7 +328,7 @@ static NTSTATUS Mouse5SubmitContactFrame(_Inout_ PDEVICE_CONTEXT Context, _In_ c
 static NTSTATUS Mouse5SubmitHidReport(_Inout_ PDEVICE_CONTEXT Context, _In_ const MOUSE5_TOUCHPAD_INPUT_REPORT* Report)
 {
     if (Context->VhfHandle == NULL || !Context->VhfReady) {
-        Context->LastErrorCode = STATUS_DEVICE_NOT_READY;
+        Context->LastErrorCode = (ULONG)STATUS_DEVICE_NOT_READY;
         return STATUS_DEVICE_NOT_READY;
     }
 
@@ -328,7 +339,7 @@ static NTSTATUS Mouse5SubmitHidReport(_Inout_ PDEVICE_CONTEXT Context, _In_ cons
     packet.reportId = MOUSE5_TOUCHPAD_REPORT_ID;
 
     NTSTATUS status = VhfReadReportSubmit(Context->VhfHandle, &packet);
-    Context->LastErrorCode = status;
+    Context->LastErrorCode = (ULONG)status;
     return status;
 }
 

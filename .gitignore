@@ -3,6 +3,7 @@
 /windows/installer/build
 /windows/*.user
 /windows/*.suo
+/windows/*.log
 /.vs
 /*.log
 /*.pdb

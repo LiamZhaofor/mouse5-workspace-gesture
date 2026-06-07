@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("test", "build", "run", "check", "driver-build", "driver-status", "driver-reset", "driver-swipe-left", "driver-swipe-right", "driver-swipe-both")]
+    [ValidateSet("test", "build", "run", "check", "driver-build", "driver-install", "driver-status", "driver-reset", "driver-swipe-left", "driver-swipe-right", "driver-swipe-both")]
     [string]$Task = "check"
 )
 
@@ -59,10 +59,16 @@ switch ($Task) {
     "check" { cargo check --workspace }
     "driver-build" {
         $msbuild = Get-DriverMSBuild
-        & $msbuild "$repo\driver\vhf-touchpad\mouse5-vhf-touchpad.vcxproj" /p:Configuration=Debug /p:Platform=x64
+        # The 26100 WDK can be installed without the x86 InfVerif DLL expected by the
+        # VS2022 package verifier task. Keep the real driver build enabled and run
+        # standalone x64 infverif during validation instead.
+        & $msbuild "$repo\driver\vhf-touchpad\mouse5-vhf-touchpad.vcxproj" /p:Configuration=Debug /p:Platform=x64 /p:SkipPackageVerification=true
         if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
         }
+    }
+    "driver-install" {
+        & "$PSScriptRoot\install-driver-dev.ps1"
     }
     "driver-status" { cargo run -p mouse5-win-driver-smoke -- status }
     "driver-reset" { cargo run -p mouse5-win-driver-smoke -- reset }
