@@ -35,5 +35,15 @@ typedef struct _MOUSE5_DRIVER_STATUS {
     ULONG VhfReady;
     ULONG TouchpadEnumerated;
     ULONG LastError;
+    ULONG InputMode;
+    ULONG SurfaceSwitch;
+    ULONG ButtonSwitch;
+    ULONG SubmittedFrames;
+    ULONG ResetFrames;
+    ULONG FeatureGetCount;
+    ULONG FeatureSetCount;
+    ULONG LastFeatureReportId;
+    ULONG LastInputScanTime;
+    ULONG LastInputContactCount;
+    ULONG LastInputTipMask;
 } MOUSE5_DRIVER_STATUS, *PMOUSE5_DRIVER_STATUS;
-

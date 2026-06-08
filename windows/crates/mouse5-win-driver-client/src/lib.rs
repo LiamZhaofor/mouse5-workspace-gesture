@@ -153,6 +153,17 @@ struct NativeDriverStatus {
     vhf_ready: u32,
     touchpad_enumerated: u32,
     last_error: u32,
+    input_mode: u32,
+    surface_switch: u32,
+    button_switch: u32,
+    submitted_frames: u32,
+    reset_frames: u32,
+    feature_get_count: u32,
+    feature_set_count: u32,
+    last_feature_report_id: u32,
+    last_input_scan_time: u32,
+    last_input_contact_count: u32,
+    last_input_tip_mask: u32,
 }
 
 impl From<NativeDriverStatus> for DriverStatus {
@@ -162,6 +173,17 @@ impl From<NativeDriverStatus> for DriverStatus {
             vhf_ready: value.vhf_ready != 0,
             touchpad_enumerated: value.touchpad_enumerated != 0,
             last_error: value.last_error,
+            input_mode: value.input_mode,
+            surface_switch: value.surface_switch != 0,
+            button_switch: value.button_switch != 0,
+            submitted_frames: value.submitted_frames,
+            reset_frames: value.reset_frames,
+            feature_get_count: value.feature_get_count,
+            feature_set_count: value.feature_set_count,
+            last_feature_report_id: value.last_feature_report_id,
+            last_input_scan_time: value.last_input_scan_time,
+            last_input_contact_count: value.last_input_contact_count,
+            last_input_tip_mask: value.last_input_tip_mask,
         }
     }
 }
@@ -267,6 +289,7 @@ mod tests {
             vhf_ready: 1,
             touchpad_enumerated: 1,
             last_error: 0,
+            ..Default::default()
         }
         .into();
         assert!(status.ready());

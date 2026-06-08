@@ -8,3 +8,5 @@ license.workspace = true
 anyhow.workspace = true
 mouse5-win-core = { path = "../mouse5-win-core" }
 mouse5-win-driver-client = { path = "../mouse5-win-driver-client" }
+toml.workspace = true
+windows.workspace = true

@@ -14,6 +14,8 @@ use crate::providers::ProviderChain;
 use crate::send_input;
 use crate::tray::TrayIcon;
 
+const WORKER_TICK_INTERVAL: Duration = Duration::from_millis(8);
+
 pub struct AgentApp {
     config_store: ConfigStore,
     config: Config,
@@ -72,7 +74,7 @@ impl AgentWorker {
             task_view_open_guess: false,
             last_button_down: None,
             machine: GestureStateMachine::new(config.clone()),
-            providers: ProviderChain::new(),
+            providers: ProviderChain::new(config.clone()),
             config,
             diagnostics,
         }
@@ -82,22 +84,36 @@ impl AgentWorker {
         self.providers.reset_contacts();
         self.refresh_provider_diagnostics();
         loop {
-            match receiver.recv_timeout(Duration::from_millis(100)) {
-                Ok(InputEvent::Gesture(event)) => self.handle_gesture_event(event),
-                Ok(InputEvent::SetEnabled(enabled)) => self.set_enabled(enabled),
-                Ok(InputEvent::DiagnosticsRequested) => self.show_diagnostics(),
+            match receiver.recv_timeout(WORKER_TICK_INTERVAL) {
+                Ok(InputEvent::Gesture(event)) => {
+                    self.handle_gesture_event(event);
+                    self.tick();
+                }
+                Ok(InputEvent::SetEnabled(enabled)) => {
+                    self.set_enabled(enabled);
+                    self.tick();
+                }
+                Ok(InputEvent::DiagnosticsRequested) => {
+                    self.show_diagnostics();
+                    self.tick();
+                }
                 Ok(InputEvent::Shutdown) => {
                     self.providers.reset_contacts();
                     self.refresh_provider_diagnostics();
                     break;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => self.watchdog(),
+                Err(mpsc::RecvTimeoutError::Timeout) => self.tick(),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     self.providers.reset_contacts();
                     break;
                 }
             }
         }
+    }
+
+    fn tick(&mut self) {
+        self.providers.tick();
+        self.watchdog();
     }
 
     fn handle_gesture_event(&mut self, event: GestureEvent) {
@@ -203,14 +219,12 @@ impl AgentWorker {
 
     fn log_diagnostics(&self) {
         let native = self.providers.native_health();
-        let overlay = self.providers.overlay_health();
         info!(
             enabled = self.enabled,
             active_provider = self.providers.active_name(),
             native_ready = native.ready,
             native_reason = native.reason,
-            overlay_ready = overlay.ready,
-            overlay_reason = overlay.reason,
+            native_frame = self.providers.native_frame_summary(),
             last_error = self.providers.last_error().unwrap_or("none"),
             "diagnostics snapshot"
         );
@@ -220,7 +234,7 @@ impl AgentWorker {
         self.diagnostics.record_provider_state(
             self.providers.active_name(),
             self.providers.native_health(),
-            self.providers.overlay_health(),
+            self.providers.native_frame_summary(),
             self.providers.last_error(),
         );
     }

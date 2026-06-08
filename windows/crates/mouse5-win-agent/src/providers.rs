@@ -1,17 +1,15 @@
+use std::time::{Duration, Instant};
+
 use anyhow::{anyhow, Result};
 use mouse5_win_core::{
-    Contact, ContactFrame, Direction, DragProvider, DragProviderError, DragProviderHealth,
-    ProviderEvent,
+    native_contact_frame_with_origin, native_next_touch_dx, native_raw_dx_to_touch_dx,
+    native_touch_origin_x_for_direction, Config, Direction, DragProvider, DragProviderError,
+    DragProviderHealth, DragProviderKind, NativeTouchpadConfig, ProviderEvent,
 };
 use mouse5_win_driver_client::TouchpadDriverClient;
 
 use crate::send_input;
 
-const TOUCH_ORIGIN_X: i32 = 16_000;
-const TOUCH_ORIGIN_Y: i32 = 16_000;
-const TOUCH_Y_OFFSETS: [i32; 4] = [-1_200, -400, 400, 1_200];
-const RAW_TO_TOUCH_SCALE: i32 = 12;
-const MAX_TOUCH_DELTA: i32 = 14_000;
 const NATIVE_PROVIDER_NAME: &str = "native_touchpad";
 const SHORTCUT_PROVIDER_NAME: &str = "shortcut";
 
@@ -19,15 +17,25 @@ pub struct ProviderChain {
     native: NativeTouchpadProvider,
     shortcut: ShortcutProvider,
     active: ActiveProvider,
+    preferred: ActiveProvider,
+    fallback_order: Vec<ActiveProvider>,
     last_error: Option<String>,
 }
 
 impl ProviderChain {
-    pub fn new() -> Self {
+    pub fn new(config: Config) -> Self {
+        let config = config.sanitized();
         Self {
-            native: NativeTouchpadProvider::new(),
+            native: NativeTouchpadProvider::new(config.native_touchpad),
             shortcut: ShortcutProvider,
             active: ActiveProvider::None,
+            preferred: active_provider_from_kind(config.actions.preferred_drag_provider),
+            fallback_order: config
+                .actions
+                .fallback_order
+                .into_iter()
+                .map(active_provider_from_kind)
+                .collect(),
             last_error: None,
         }
     }
@@ -40,8 +48,8 @@ impl ProviderChain {
         self.native.health()
     }
 
-    pub fn overlay_health(&self) -> DragProviderHealth {
-        DragProviderHealth::unavailable("screenshot overlay removed; shortcut fallback only")
+    pub fn native_frame_summary(&self) -> String {
+        self.native.frame_summary()
     }
 
     pub fn active_name(&self) -> &'static str {
@@ -55,10 +63,11 @@ impl ProviderChain {
     pub fn begin(&mut self, direction_hint: Direction) {
         self.last_error = None;
         let event = ProviderEvent::Begin { direction_hint };
-        if self.try_provider(ActiveProvider::Native, event.clone()) {
-            return;
+        for provider in self.provider_order() {
+            if self.try_provider(provider, event.clone()) {
+                return;
+            }
         }
-        let _ = self.try_provider(ActiveProvider::Shortcut, event);
     }
 
     pub fn update(&mut self, progress: f32, dx: i32, dy: i32) {
@@ -87,6 +96,14 @@ impl ProviderChain {
         self.active = ActiveProvider::None;
     }
 
+    pub fn tick(&mut self) {
+        if matches!(self.active, ActiveProvider::Native) {
+            if let Err(error) = self.native.tick() {
+                self.last_error = Some(error.to_string());
+            }
+        }
+    }
+
     fn dispatch_active(&mut self, event: ProviderEvent) -> bool {
         match self.active {
             ActiveProvider::None => false,
@@ -95,11 +112,10 @@ impl ProviderChain {
     }
 
     fn fallback_after_failure(&mut self, event: ProviderEvent) {
-        match self.active {
-            ActiveProvider::Native => {
-                let _ = self.try_provider(ActiveProvider::Shortcut, event);
+        for provider in self.provider_order() {
+            if provider != self.active && self.try_provider(provider, event.clone()) {
+                return;
             }
-            ActiveProvider::Shortcut | ActiveProvider::None => {}
         }
     }
 
@@ -123,6 +139,16 @@ impl ProviderChain {
             }
         }
     }
+
+    fn provider_order(&self) -> Vec<ActiveProvider> {
+        let mut providers = Vec::with_capacity(self.fallback_order.len() + 2);
+        push_unique_provider(&mut providers, self.preferred);
+        for provider in &self.fallback_order {
+            push_unique_provider(&mut providers, *provider);
+        }
+        push_unique_provider(&mut providers, ActiveProvider::Shortcut);
+        providers
+    }
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -132,19 +158,48 @@ enum ActiveProvider {
     Shortcut,
 }
 
+fn active_provider_from_kind(kind: DragProviderKind) -> ActiveProvider {
+    match kind {
+        DragProviderKind::NativeTouchpad | DragProviderKind::Overlay => ActiveProvider::Native,
+        DragProviderKind::Shortcut => ActiveProvider::Shortcut,
+    }
+}
+
+fn push_unique_provider(providers: &mut Vec<ActiveProvider>, provider: ActiveProvider) {
+    if provider != ActiveProvider::None && !providers.contains(&provider) {
+        providers.push(provider);
+    }
+}
+
 pub struct NativeTouchpadProvider {
     client: Option<TouchpadDriverClient>,
+    config: NativeTouchpadConfig,
     last_touch_dx: i32,
+    target_touch_dx: i32,
+    last_raw_dx: i32,
+    origin_x: i32,
     frame_timestamp: u32,
+    last_frame_at: Option<Instant>,
+    last_frame_interval_ms: Option<u128>,
+    last_tip: bool,
+    last_phase: &'static str,
 }
 
 impl NativeTouchpadProvider {
-    pub fn new() -> Self {
+    pub fn new(config: NativeTouchpadConfig) -> Self {
         let client = TouchpadDriverClient::open_default().ok();
         Self {
             client,
+            config,
             last_touch_dx: 0,
+            target_touch_dx: 0,
+            last_raw_dx: 0,
+            origin_x: mouse5_win_core::native_touchpad::TOUCH_ORIGIN_X,
             frame_timestamp: 0,
+            last_frame_at: None,
+            last_frame_interval_ms: None,
+            last_tip: false,
+            last_phase: "idle",
         }
     }
 
@@ -167,9 +222,15 @@ impl NativeTouchpadProvider {
             })
     }
 
-    fn begin_drag(&mut self) -> Result<(), DragProviderError> {
+    fn begin_drag(&mut self, direction_hint: Direction) -> Result<(), DragProviderError> {
         self.frame_timestamp = 0;
         self.last_touch_dx = 0;
+        self.target_touch_dx = 0;
+        self.last_raw_dx = 0;
+        self.origin_x = native_touch_origin_x_for_direction(direction_hint);
+        self.last_frame_at = None;
+        self.last_frame_interval_ms = None;
+        self.last_phase = "begin";
 
         {
             let client = self.ensure_client()?;
@@ -199,35 +260,116 @@ impl NativeTouchpadProvider {
                 })?;
         }
 
-        self.send_touch_delta(0, true)
+        self.send_touch_delta_now(0, true, "begin")
     }
 
     fn update_drag(&mut self, raw_dx: i32) -> Result<(), DragProviderError> {
-        self.send_touch_delta(raw_dx_to_touch_dx(raw_dx), true)
+        self.last_raw_dx = raw_dx;
+        self.target_touch_dx = self.raw_dx_to_live_touch_dx(raw_dx);
+        self.send_touch_frame_if_due("update")
     }
 
-    fn end_drag(&mut self) -> Result<(), DragProviderError> {
-        let result = self.send_touch_delta(self.last_touch_dx, false);
-        let _ = self.reset();
+    fn end_drag(&mut self, phase: &'static str) -> Result<(), DragProviderError> {
+        let result = self.send_touch_delta_now(self.last_touch_dx, false, phase);
         self.last_touch_dx = 0;
+        self.target_touch_dx = 0;
+        self.last_raw_dx = 0;
+        self.last_frame_at = None;
         result
     }
 
-    fn send_touch_delta(
+    fn tick(&mut self) -> Result<(), DragProviderError> {
+        self.send_touch_frame_if_due("update")
+    }
+
+    fn send_touch_frame_if_due(&mut self, phase: &'static str) -> Result<(), DragProviderError> {
+        let first_move_after_begin = self.frame_timestamp <= 1 && self.target_touch_dx != 0;
+        if !first_move_after_begin
+            && self
+                .last_frame_at
+                .is_some_and(|sent_at| sent_at.elapsed() < self.frame_interval())
+        {
+            return Ok(());
+        }
+
+        let next = self.next_touch_dx();
+        if next == self.last_touch_dx && !self.last_tip {
+            return Ok(());
+        }
+        let phase = if next == self.last_touch_dx {
+            "keepalive"
+        } else {
+            phase
+        };
+        self.send_touch_delta_now(next, true, phase)
+    }
+
+    fn next_touch_dx(&self) -> i32 {
+        let remaining = self.target_touch_dx - self.last_touch_dx;
+        if remaining.abs() <= self.config.max_step_per_frame {
+            self.target_touch_dx
+        } else {
+            native_next_touch_dx(self.last_touch_dx, self.target_touch_dx, &self.config)
+        }
+    }
+
+    fn raw_dx_to_live_touch_dx(&self, raw_dx: i32) -> i32 {
+        native_raw_dx_to_touch_dx(raw_dx, &self.config)
+    }
+
+    fn frame_interval(&self) -> Duration {
+        Duration::from_millis(self.config.frame_interval_ms)
+    }
+
+    fn send_touch_delta_now(
         &mut self,
         touch_dx: i32,
         tip: bool,
+        phase: &'static str,
     ) -> Result<(), DragProviderError> {
         self.last_touch_dx = touch_dx;
         self.frame_timestamp = self.frame_timestamp.saturating_add(1);
-        let frame = contact_frame(touch_dx, tip, self.frame_timestamp);
-        self.ensure_client()?.submit_frame(&frame).map_err(|error| {
+        let frame =
+            native_contact_frame_with_origin(self.origin_x, touch_dx, tip, self.frame_timestamp);
+        let now = Instant::now();
+        let frame_interval_ms = self
+            .last_frame_at
+            .map(|sent_at| now.duration_since(sent_at).as_millis());
+        let result = self.ensure_client()?.submit_frame(&frame).map_err(|error| {
             self.client = None;
             DragProviderError::Failed {
                 provider: NATIVE_PROVIDER_NAME,
                 reason: error.to_string(),
             }
-        })
+        });
+        if result.is_ok() {
+            self.last_frame_at = Some(now);
+            self.last_frame_interval_ms = frame_interval_ms;
+            self.last_tip = tip;
+            self.last_phase = phase;
+        }
+        result
+    }
+
+    fn frame_summary(&self) -> String {
+        if self.frame_timestamp == 0 {
+            return "no native frame submitted yet".to_owned();
+        }
+        let interval = self
+            .last_frame_interval_ms
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "first".to_owned());
+        format!(
+            "phase={}, raw_dx={}, target_touch_dx={}, sent_touch_dx={}, origin_x={}, tip={}, frame={}, interval_ms={}",
+            self.last_phase,
+            self.last_raw_dx,
+            self.target_touch_dx,
+            self.last_touch_dx,
+            self.origin_x,
+            self.last_tip,
+            self.frame_timestamp,
+            interval
+        )
     }
 }
 
@@ -252,9 +394,10 @@ impl DragProvider for NativeTouchpadProvider {
 
     fn handle(&mut self, event: ProviderEvent) -> Result<(), DragProviderError> {
         match event {
-            ProviderEvent::Begin { .. } => self.begin_drag(),
+            ProviderEvent::Begin { direction_hint } => self.begin_drag(direction_hint),
             ProviderEvent::Update { dx, .. } => self.update_drag(dx),
-            ProviderEvent::Commit(_) | ProviderEvent::Cancel(_) => self.end_drag(),
+            ProviderEvent::Commit(_) => self.end_drag("commit-up"),
+            ProviderEvent::Cancel(_) => self.end_drag("cancel-up"),
         }
     }
 }
@@ -281,62 +424,35 @@ impl DragProvider for ShortcutProvider {
     }
 }
 
-fn clamp_touch_coord(value: i32) -> u16 {
-    value.clamp(0, 32_767) as u16
-}
-
-fn raw_dx_to_touch_dx(raw_dx: i32) -> i32 {
-    raw_dx
-        .saturating_mul(RAW_TO_TOUCH_SCALE)
-        .clamp(-MAX_TOUCH_DELTA, MAX_TOUCH_DELTA)
-}
-
-fn contact_frame(touch_dx: i32, tip: bool, timestamp: u32) -> ContactFrame {
-    let x = clamp_touch_coord(TOUCH_ORIGIN_X + touch_dx);
-    let contacts = TOUCH_Y_OFFSETS
-        .into_iter()
-        .enumerate()
-        .map(|(idx, offset)| Contact {
-            id: idx as u8,
-            tip,
-            confidence: true,
-            x,
-            y: clamp_touch_coord(TOUCH_ORIGIN_Y + offset),
-            timestamp,
-        })
-        .collect();
-    ContactFrame::with_contacts(contacts)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn touch_coordinates_are_clamped() {
-        assert_eq!(clamp_touch_coord(-1), 0);
-        assert_eq!(clamp_touch_coord(10), 10);
-        assert_eq!(clamp_touch_coord(40_000), 32_767);
-    }
-
-    #[test]
     fn raw_delta_maps_to_bounded_touchpad_delta() {
-        assert_eq!(raw_dx_to_touch_dx(0), 0);
-        assert_eq!(raw_dx_to_touch_dx(100), 1_200);
-        assert_eq!(raw_dx_to_touch_dx(-100), -1_200);
-        assert_eq!(raw_dx_to_touch_dx(10_000), MAX_TOUCH_DELTA);
-        assert_eq!(raw_dx_to_touch_dx(-10_000), -MAX_TOUCH_DELTA);
+        let provider = NativeTouchpadProvider::new(NativeTouchpadConfig::default());
+        assert_eq!(provider.raw_dx_to_live_touch_dx(0), 0);
+        assert_eq!(provider.raw_dx_to_live_touch_dx(100), 2_000);
+        assert_eq!(provider.raw_dx_to_live_touch_dx(-100), -2_000);
+        assert_eq!(provider.raw_dx_to_live_touch_dx(10_000), 20_000);
+        assert_eq!(provider.raw_dx_to_live_touch_dx(-10_000), -20_000);
     }
 
     #[test]
-    fn touchpad_frame_uses_four_stable_contacts() {
-        let frame = contact_frame(1_200, true, 9);
-        assert_eq!(frame.contacts.len(), 4);
-        assert!(frame.contacts.iter().all(|contact| contact.tip));
-        assert!(frame.contacts.iter().all(|contact| contact.confidence));
-        assert!(frame.contacts.iter().all(|contact| contact.x == 17_200));
-        assert_eq!(frame.contacts[0].id, 0);
-        assert_eq!(frame.contacts[3].id, 3);
-        assert_eq!(frame.contacts[0].timestamp, 9);
+    fn next_touch_frame_tracks_target_when_step_allows() {
+        let mut config = NativeTouchpadConfig::default();
+        config.max_step_per_frame = 14_000;
+        let mut provider = NativeTouchpadProvider::new(config);
+        provider.target_touch_dx = 9_000;
+        assert_eq!(provider.next_touch_dx(), 9_000);
+    }
+
+    #[test]
+    fn next_touch_frame_respects_small_step_limit() {
+        let mut config = NativeTouchpadConfig::default();
+        config.max_step_per_frame = 500;
+        let mut provider = NativeTouchpadProvider::new(config);
+        provider.target_touch_dx = 9_000;
+        assert_eq!(provider.next_touch_dx(), 500);
     }
 }

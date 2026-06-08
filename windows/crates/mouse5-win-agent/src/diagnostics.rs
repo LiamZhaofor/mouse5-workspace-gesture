@@ -5,6 +5,7 @@ use std::thread;
 use eframe::egui;
 use mouse5_win_core::{Direction, DragProviderHealth, GestureEvent, GestureOutcome};
 use parking_lot::Mutex;
+use winit::platform::windows::EventLoopBuilderExtWindows;
 
 #[derive(Debug, Clone)]
 pub struct DiagnosticsSnapshot {
@@ -13,8 +14,7 @@ pub struct DiagnosticsSnapshot {
     pub active_provider: String,
     pub native_ready: bool,
     pub native_reason: String,
-    pub overlay_ready: bool,
-    pub overlay_reason: String,
+    pub native_frame: String,
     pub last_provider_error: String,
     pub last_button_event: String,
     pub last_raw_dx: i32,
@@ -35,8 +35,7 @@ impl DiagnosticsSnapshot {
             active_provider: "none".to_owned(),
             native_ready: false,
             native_reason: "not sampled yet".to_owned(),
-            overlay_ready: false,
-            overlay_reason: "not sampled yet".to_owned(),
+            native_frame: "no native frame submitted yet".to_owned(),
             last_provider_error: "none".to_owned(),
             last_button_event: "none".to_owned(),
             last_raw_dx: 0,
@@ -141,15 +140,14 @@ impl DiagnosticsHandle {
         &self,
         active_provider: &str,
         native: DragProviderHealth,
-        overlay: DragProviderHealth,
+        native_frame: String,
         last_error: Option<&str>,
     ) {
         self.update(|snapshot| {
             snapshot.active_provider = active_provider.to_owned();
             snapshot.native_ready = native.ready;
             snapshot.native_reason = native.reason;
-            snapshot.overlay_ready = overlay.ready;
-            snapshot.overlay_reason = overlay.reason;
+            snapshot.native_frame = native_frame;
             snapshot.last_provider_error = last_error.unwrap_or("none").to_owned();
         });
     }
@@ -188,6 +186,9 @@ impl DiagnosticsHandle {
                     .with_inner_size([560.0, 500.0])
                     .with_min_inner_size([440.0, 360.0])
                     .with_resizable(true),
+                event_loop_builder: Some(Box::new(|builder| {
+                    builder.with_any_thread(true);
+                })),
                 ..Default::default()
             };
             let result = eframe::run_native(
@@ -229,8 +230,7 @@ impl eframe::App for DiagnosticsApp {
                     row(ui, "Active provider", &snapshot.active_provider);
                     row_bool(ui, "Native ready", snapshot.native_ready);
                     row(ui, "Native status", &snapshot.native_reason);
-                    row_bool(ui, "Visual fallback", snapshot.overlay_ready);
-                    row(ui, "Visual fallback status", &snapshot.overlay_reason);
+                    row(ui, "Native frame", &snapshot.native_frame);
                     row(ui, "Provider error", &snapshot.last_provider_error);
                     row(ui, "Button", &snapshot.last_button_event);
                     row(

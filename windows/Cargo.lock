@@ -1152,6 +1152,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows",
+ "winit",
 ]
 
 [[package]]
@@ -1179,6 +1180,8 @@ dependencies = [
  "anyhow",
  "mouse5-win-core",
  "mouse5-win-driver-client",
+ "toml",
+ "windows",
 ]
 
 [[package]]

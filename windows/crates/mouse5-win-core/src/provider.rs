@@ -85,6 +85,17 @@ pub struct DriverStatus {
     pub vhf_ready: bool,
     pub touchpad_enumerated: bool,
     pub last_error: u32,
+    pub input_mode: u32,
+    pub surface_switch: bool,
+    pub button_switch: bool,
+    pub submitted_frames: u32,
+    pub reset_frames: u32,
+    pub feature_get_count: u32,
+    pub feature_set_count: u32,
+    pub last_feature_report_id: u32,
+    pub last_input_scan_time: u32,
+    pub last_input_contact_count: u32,
+    pub last_input_tip_mask: u32,
 }
 
 impl DriverStatus {
