@@ -4,6 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
+from gi.repository import GLib
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DAEMON_PATH = ROOT / "bin" / "mouse5-workspace-gesture-daemon"
@@ -76,6 +78,28 @@ def make_dragging_daemon(*, swipe_offset):
     return instance
 
 
+class FakeExtensionBridge:
+    def __init__(self, ping_failures=0, version="0.1.11"):
+        self.ping_failures = ping_failures
+        self.version = version
+        self.ping_calls = 0
+
+    def ping(self):
+        self.ping_calls += 1
+        if self.ping_failures > 0:
+            self.ping_failures -= 1
+            raise GLib.Error.new_literal(
+                GLib.quark_from_string("g-dbus-error-quark"),
+                "ServiceUnknown: test",
+                2)
+        return self.version
+
+
+def dbus_error(message="test connection error"):
+    return GLib.Error.new_literal(
+        GLib.quark_from_string("g-dbus-error-quark"), message, 2)
+
+
 class DaemonBehaviorTest(unittest.TestCase):
     def test_overview_press_motion_stays_clickable(self):
         instance = make_daemon(pressed_in_overview=True)
@@ -124,6 +148,53 @@ class DaemonBehaviorTest(unittest.TestCase):
         self.assertEqual(instance.bridge.cancel_calls, 0)
         self.assertEqual(instance.bridge.open_calls, 0)
         self.assertEqual(len(instance.bridge.end_calls), 1)
+
+    def test_wait_for_extension_retries_until_available(self):
+        instance = daemon.Mouse5Daemon.__new__(daemon.Mouse5Daemon)
+        instance.args = SimpleNamespace(verbose=False)
+        instance.bridge = FakeExtensionBridge(ping_failures=2)
+        instance.running = True
+        daemon.time.sleep = lambda seconds: None
+
+        version = instance._wait_for_extension()
+
+        self.assertEqual(version, "0.1.11")
+        self.assertEqual(instance.bridge.ping_calls, 3)
+
+    def test_wait_for_extension_stops_cleanly_when_stopped(self):
+        instance = daemon.Mouse5Daemon.__new__(daemon.Mouse5Daemon)
+        instance.args = SimpleNamespace(verbose=False)
+        instance.bridge = FakeExtensionBridge(ping_failures=100)
+        instance.running = False
+
+        version = instance._wait_for_extension()
+
+        self.assertIsNone(version)
+        self.assertEqual(instance.bridge.ping_calls, 0)
+
+    def test_run_reconnects_after_connection_loss(self):
+        instance = make_daemon()
+        instance.bridge = FakeExtensionBridge()
+        instance.running = True
+        process_calls = []
+
+        def fake_process_events(event_size):
+            process_calls.append(event_size)
+            if len(process_calls) == 1:
+                raise dbus_error()
+            instance.running = False
+
+        instance._process_events = fake_process_events
+        reconnect_calls = []
+        instance._wait_for_extension = lambda: (
+            reconnect_calls.append("0.1.11") or "0.1.11")
+        instance._cleanup = lambda: None
+
+        instance.run()
+
+        self.assertEqual(len(process_calls), 2)
+        self.assertEqual(reconnect_calls, ["0.1.11", "0.1.11"])
+        self.assertFalse(instance.running)
 
 
 if __name__ == "__main__":

@@ -53,6 +53,7 @@ EVENT_DEVICE_PATTERN = "/dev/input/event*"
 DBUS_NAME = "local.codex.Mouse5WorkspaceGesture"
 DBUS_PATH = "/local/codex/Mouse5WorkspaceGesture"
 DBUS_IFACE = "local.codex.Mouse5WorkspaceGesture"
+DBUS_PROXY_FLAGS = Gio.DBusProxyFlags.DO_NOT_AUTO_START
 
 
 def now_ms():
@@ -167,7 +168,7 @@ class ShellBridge:
     def __init__(self, timeout_ms=500):
         self.proxy = Gio.DBusProxy.new_for_bus_sync(
             Gio.BusType.SESSION,
-            Gio.DBusProxyFlags.NONE,
+            DBUS_PROXY_FLAGS,
             None,
             DBUS_NAME,
             DBUS_PATH,
@@ -176,7 +177,7 @@ class ShellBridge:
         )
         self.shell_properties = Gio.DBusProxy.new_for_bus_sync(
             Gio.BusType.SESSION,
-            Gio.DBusProxyFlags.NONE,
+            DBUS_PROXY_FLAGS,
             None,
             "org.gnome.Shell",
             "/org/gnome/Shell",
@@ -185,7 +186,7 @@ class ShellBridge:
         )
         self.introspect_properties = Gio.DBusProxy.new_for_bus_sync(
             Gio.BusType.SESSION,
-            Gio.DBusProxyFlags.NONE,
+            DBUS_PROXY_FLAGS,
             None,
             "org.gnome.Shell.Introspect",
             "/org/gnome/Shell/Introspect",
@@ -331,48 +332,70 @@ class Mouse5Daemon:
             print(message, flush=True)
 
     def run(self):
-        version = self.bridge.ping()
-        self.log(f"connected to extension api version {version}")
-        self.log(f"raw evdev motion scale: {self.args.motion_scale:g}")
-
         signal.signal(signal.SIGINT, self._stop)
         signal.signal(signal.SIGTERM, self._stop)
+
+        version = self._wait_for_extension()
+        self.log(f"connected to extension api version {version}")
+        self.log(f"raw evdev motion scale: {self.args.motion_scale:g}")
 
         event_size = struct.calcsize("llHHi")
 
         while self.running:
-            self._ensure_devices()
-            if not self.devices:
-                time.sleep(1.0)
-                continue
-
-            fd_to_device = {device.fd: device for device in self.devices}
-            self._check_active_button_state()
-            timeout = 0.1 if self.pressed else 0.5
-            readable, _, _ = select.select(list(fd_to_device), [], [], timeout)
-            if not readable:
-                self._check_active_button_state()
-                self._check_stale_press()
-
-            for fd in readable:
-                device = fd_to_device[fd]
-                while True:
-                    try:
-                        data = os.read(fd, event_size)
-                    except BlockingIOError:
-                        break
-                    except OSError as error:
-                        self.log(f"stopped listening {device.path}: {error}")
-                        self._drop_device(device)
-                        break
-
-                    if len(data) < event_size:
-                        break
-
-                    _, _, event_type, code, value = struct.unpack("llHHi", data)
-                    self._handle_event(device, event_type, code, value)
+            try:
+                self._process_events(event_size)
+            except GLib.Error as error:
+                self.log(f"GNOME Shell extension connection lost: {error}")
+                self._reset_press_state()
+                self._wait_for_extension()
+                self.log("reconnected to GNOME Shell extension")
 
         self._cleanup()
+
+    def _wait_for_extension(self):
+        retry_delay = 2.0
+        attempts = 0
+        while self.running:
+            try:
+                return self.bridge.ping()
+            except GLib.Error as error:
+                attempts += 1
+                if attempts == 1 or attempts % 15 == 0:
+                    self.log(f"waiting for GNOME Shell extension: {error}")
+                time.sleep(retry_delay)
+        return None
+
+    def _process_events(self, event_size):
+        self._ensure_devices()
+        if not self.devices:
+            time.sleep(1.0)
+            return
+
+        fd_to_device = {device.fd: device for device in self.devices}
+        self._check_active_button_state()
+        timeout = 0.1 if self.pressed else 0.5
+        readable, _, _ = select.select(list(fd_to_device), [], [], timeout)
+        if not readable:
+            self._check_active_button_state()
+            self._check_stale_press()
+
+        for fd in readable:
+            device = fd_to_device[fd]
+            while True:
+                try:
+                    data = os.read(fd, event_size)
+                except BlockingIOError:
+                    break
+                except OSError as error:
+                    self.log(f"stopped listening {device.path}: {error}")
+                    self._drop_device(device)
+                    break
+
+                if len(data) < event_size:
+                    break
+
+                _, _, event_type, code, value = struct.unpack("llHHi", data)
+                self._handle_event(device, event_type, code, value)
 
     def _stop(self, *_args):
         self.running = False

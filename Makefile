@@ -24,8 +24,9 @@ SERVICE_VERBOSE_ARGS := $(if $(filter 1 true yes on,$(SERVICE_VERBOSE)), --verbo
 UDEV_RULE_NAME := 70-mouse5-workspace-gesture.rules
 UDEV_RULE_SOURCE := udev/$(UDEV_RULE_NAME)
 UDEV_RULE_DEST := /etc/udev/rules.d/$(UDEV_RULE_NAME)
+ENABLE_HELPER := $(CURDIR)/bin/mouse5-workspace-gesture-enable
 
-.PHONY: test check-schema check-gjs check-daemon check-game-mode pack release install-local grant-device-access install-udev-rule uninstall-udev-rule run-daemon pause-daemon resume-daemon run-game install-daemon-service uninstall-daemon-service daemon-status clean
+.PHONY: test check-schema check-gjs check-daemon check-game-mode pack release install-local enable grant-device-access install-udev-rule uninstall-udev-rule run-daemon pause-daemon resume-daemon run-game install-daemon-service uninstall-daemon-service daemon-status clean
 
 test: check-schema check-gjs check-daemon
 	npm test
@@ -62,7 +63,7 @@ install-local: check-schema
 	mkdir -p "$(HOME)/.local/share/gnome-shell/extensions/$(UUID)"
 	cp -a "$(EXTENSION_DIR)/." "$(HOME)/.local/share/gnome-shell/extensions/$(UUID)/"
 	glib-compile-schemas "$(HOME)/.local/share/gnome-shell/extensions/$(UUID)/schemas"
-	gnome-extensions enable $(UUID) || true
+	python3 "$(ENABLE_HELPER)" $(UUID)
 
 grant-device-access:
 	devices="$$(./bin/mouse5-workspace-gesture-daemon $(DEVICE_ARGS) --list-devices)"; \
@@ -90,6 +91,9 @@ run-game:
 		exit 2; \
 	fi
 	./bin/mouse5-workspace-gesture-game-mode -- $(GAME)
+
+enable:
+	python3 "$(ENABLE_HELPER)" $(UUID)
 
 install-daemon-service:
 	mkdir -p "$(dir $(SERVICE_DEST))"

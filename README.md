@@ -50,11 +50,11 @@ make install-daemon-service
 active graphical session read access to mouse event devices. For a one-off test
 without installing a system rule, use `make grant-device-access` instead.
 
-If GNOME does not load the extension immediately, log out and back in, then run:
-
-```bash
-gnome-extensions enable mouse5-workspace-gesture@codex.local
-```
+`make install-local` also persists the enable state, so GNOME Shell loads the
+extension at the next login. If GNOME does not load the extension immediately,
+log out and back in. The daemon service waits for the extension over D-Bus and
+does not crash if it is not loaded yet; use `make enable` or
+`make daemon-status` afterwards to check.
 
 Open the extension preferences to tune the gesture feel. Mouse button code,
 drag threshold, click behavior, and raw motion scale are daemon service
@@ -73,8 +73,9 @@ make install-udev-rule
 make install-daemon-service
 ```
 
-If GNOME Shell does not pick up the extension immediately, log out and back in,
-then enable it with `gnome-extensions enable mouse5-workspace-gesture@codex.local`.
+If GNOME Shell does not pick up the extension immediately, log out and back in;
+it will be enabled automatically. Verify with
+`make daemon-status` and `make enable`.
 
 ## Wayland Global Mouse Capture
 

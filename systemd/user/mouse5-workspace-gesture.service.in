@@ -2,6 +2,8 @@
 Description=Mouse5 Workspace Gesture daemon
 After=graphical-session.target
 PartOf=graphical-session.target
+StartLimitIntervalSec=600
+StartLimitBurst=100
 
 [Service]
 Type=simple

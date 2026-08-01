@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+import ast
+import shutil
+import subprocess
+import sys
+
+DEFAULT_UUID = "mouse5-workspace-gesture@codex.local"
+
+
+def enabled_extensions():
+    try:
+        output = subprocess.run(
+            ["gsettings", "get", "org.gnome.shell", "enabled-extensions"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+    try:
+        value = ast.literal_eval(output)
+    except (ValueError, SyntaxError):
+        return None
+
+    return value if isinstance(value, list) else None
+
+
+def main():
+    uuid = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_UUID
+
+    if shutil.which("gnome-extensions"):
+        result = subprocess.run(
+            ["gnome-extensions", "enable", uuid],
+            capture_output=True, text=True,
+        )
+        if result.returncode == 0:
+            print(f"enabled {uuid}")
+            return 0
+
+    extensions = enabled_extensions()
+    if extensions is None:
+        print(
+            "could not enable extension: neither gnome-extensions nor "
+            "gsettings reported success",
+            file=sys.stderr,
+        )
+        return 1
+
+    if uuid not in extensions:
+        extensions.append(uuid)
+        subprocess.run(
+            ["gsettings", "set", "org.gnome.shell",
+             "enabled-extensions", str(extensions)],
+            check=True,
+        )
+    print(
+        f"persisted {uuid} in org.gnome.shell enabled-extensions "
+        "(takes effect at the next login)"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
