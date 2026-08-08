@@ -331,6 +331,9 @@ class Mouse5Daemon:
         if self.args.verbose:
             print(message, flush=True)
 
+    def diag(self, message):
+        print(message, flush=True)
+
     def run(self):
         signal.signal(signal.SIGINT, self._stop)
         signal.signal(signal.SIGTERM, self._stop)
@@ -361,7 +364,13 @@ class Mouse5Daemon:
             except GLib.Error as error:
                 attempts += 1
                 if attempts == 1 or attempts % 15 == 0:
-                    self.log(f"waiting for GNOME Shell extension: {error}")
+                    self.diag(f"waiting for GNOME Shell extension: {error}")
+                if attempts % 30 == 0:
+                    self.diag("recreating D-Bus connection: previous one may be stale")
+                    try:
+                        self.bridge = ShellBridge()
+                    except GLib.Error as create_error:
+                        self.diag(f"failed to recreate D-Bus connection: {create_error}")
                 time.sleep(retry_delay)
         return None
 
